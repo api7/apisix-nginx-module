@@ -756,22 +756,86 @@ qr/#\d+: \*\d+ ssl ticket encrypt, key: "[0-9a-f]{32}" \(new session\)/
 
 
 
-=== TEST 18: a marked server cannot have ssl_session_ticket_key
+=== TEST 18: a marked server ignores ssl_session_ticket_key, set in it or included
+The key file is not even read: its 81 bytes would fail to load.
 --- http_config
     server {
         listen unix:$TEST_NGINX_HTML_DIR/a.sock ssl;
         ssl_certificate ../../certs/test.crt;
         ssl_certificate_key ../../certs/test.key;
-        ssl_session_ticket_key ticket.key;
+        ssl_session_ticket_key ../html/ticket.key;
         apisix_ssl_session_ticket_takeover on;
+
+        ssl_client_hello_by_lua_block {
+            require("t.lib.ssl_session_ticket").client_hello()
+        }
+
+        location / {
+            content_by_lua_block {
+                require("t.lib.ssl_session_ticket").respond()
+            }
+        }
     }
+
+    server {
+        listen unix:$TEST_NGINX_HTML_DIR/b.sock ssl;
+        ssl_certificate ../../certs/test.crt;
+        ssl_certificate_key ../../certs/test.key;
+        include ../html/tickets.conf;
+        apisix_ssl_session_ticket_takeover on;
+
+        ssl_client_hello_by_lua_block {
+            require("t.lib.ssl_session_ticket").client_hello()
+        }
+
+        location / {
+            content_by_lua_block {
+                require("t.lib.ssl_session_ticket").respond()
+            }
+        }
+    }
+--- user_files
+>>> ticket.key
+native-ticket-key-of-the-node-native-ticket-key-of-the-node-native-ticket-key-00
+>>> tickets.conf
+ssl_session_ticket_key ../html/ticket.key;
 --- config
     location = /t {
-        return 200;
+        lua_ssl_protocols TLSv1.2;
+
+        content_by_lua_block {
+            local h = require("t.lib.ssl_session_ticket")
+            local a = "unix:$TEST_NGINX_HTML_DIR/a.sock"
+            local b = "unix:$TEST_NGINX_HTML_DIR/b.sock"
+
+            local r = assert(h.connect(a, {http = true}))
+            ngx.say("without keys, ticket: ", r.ticket)
+
+            h.enable(1, 1)
+            h.enable(2, 1)
+
+            r = assert(h.connect(a, {http = true}))
+            ngx.say("shared key: ", r.ticket == h.name(1))
+
+            local rb = assert(h.connect(b, {http = true, session = r.session}))
+            ngx.say("on B: ", rb.reused)
+
+            local ra = assert(h.connect(a, {http = true, session = rb.session}))
+            ngx.say("back on A: ", ra.reused)
+        }
     }
---- must_die
---- error_log
-"ssl_session_ticket_key" cannot be used in a server with "apisix_ssl_session_ticket_takeover" on
+--- response_body
+without keys, ticket: nil
+shared key: true
+on B: true
+back on A: true
+--- grep_error_log eval
+qr/\[error\].*APISIX manages the TLS session ticket keys of this server, ignoring "ssl_session_ticket_key" \(takeover configured at \S+nginx.conf:\d+\)/
+--- grep_error_log_out eval
+qr/\A(?:[^\n]*ignoring "ssl_session_ticket_key"[^\n]*\n){2}\z/
+--- no_error_log
+[alert]
+[emerg]
 
 
 
