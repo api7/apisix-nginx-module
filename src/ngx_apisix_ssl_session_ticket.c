@@ -217,8 +217,8 @@ ngx_apisix_ssl_session_ticket_register(ngx_conf_t *cf, ngx_ssl_t *ssl,
         /* the keys of a marked context only come from APISIX */
         ngx_log_error(NGX_LOG_ERR, cf->log, 0,
                       "APISIX manages the TLS session ticket keys of this "
-                      "server, ignoring \"ssl_session_ticket_key\" in %V",
-                      &t->location);
+                      "server, ignoring \"ssl_session_ticket_key\" "
+                      "(takeover configured at %V)", &t->location);
     }
 
 #if (NGX_DEBUG)

@@ -830,7 +830,7 @@ shared key: true
 on B: true
 back on A: true
 --- grep_error_log eval
-qr/\[error\].*APISIX manages the TLS session ticket keys of this server, ignoring "ssl_session_ticket_key"/
+qr/\[error\].*APISIX manages the TLS session ticket keys of this server, ignoring "ssl_session_ticket_key" \(takeover configured at \S+nginx.conf:\d+\)/
 --- grep_error_log_out eval
 qr/\A(?:[^\n]*ignoring "ssl_session_ticket_key"[^\n]*\n){2}\z/
 --- no_error_log
