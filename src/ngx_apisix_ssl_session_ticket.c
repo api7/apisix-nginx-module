@@ -214,11 +214,11 @@ ngx_apisix_ssl_session_ticket_register(ngx_conf_t *cf, ngx_ssl_t *ssl,
     }
 
     if (paths != NULL) {
-        ngx_log_error(NGX_LOG_EMERG, cf->log, 0,
-                      "\"ssl_session_ticket_key\" cannot be used in a server "
-                      "with \"apisix_ssl_session_ticket_takeover\" on, "
-                      "in %V", &t->location);
-        return NGX_ERROR;
+        /* the keys of a marked context only come from APISIX */
+        ngx_log_error(NGX_LOG_ERR, cf->log, 0,
+                      "APISIX manages the TLS session ticket keys of this "
+                      "server, ignoring \"ssl_session_ticket_key\" in %V",
+                      &t->location);
     }
 
 #if (NGX_DEBUG)

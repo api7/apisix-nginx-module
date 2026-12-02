@@ -46,7 +46,8 @@ server {
   `ssl_session_tickets` says, and stays off until Lua installs a set and turns
   them on. Without a set it never falls back to keys of its own.
 - It works without a session cache, the stream default.
-- It cannot be combined with `ssl_session_ticket_key`, nginx refuses to start.
+- `ssl_session_ticket_key` does not apply to a marked server, whether it is
+  set in the server or inherited: nginx logs an error and ignores it.
 - Only a server that has an SSL context is concerned: one with
   `ssl_certificate` or `ssl_reject_handshake on`. When several servers share a
   listening address, tickets follow the context the handshake starts with,
