@@ -84,3 +84,40 @@ jobs:
             done
           fi
           echo "$TEST_FILES" | xargs prove -I. -Itest-nginx/lib
+
+  runtime-2-contract:
+    # The 2.x line builds apisix-runtime 2.x. Build it from this checkout with
+    # the 2.x recipe of api7/apisix-build-tools and run that recipe's contract
+    # test: a dynamic module built against apisix-runtime-dev must load, and
+    # one built for another ABI fingerprint must be rejected
+    # (patch/1.31.8.1/nginx-module_signature_abi.patch).
+    if: github.base_ref == '2.x' || github.ref_name == '2.x'
+    runs-on: "ubuntu-24.04"
+    name: apisix-runtime 2.x contract
+
+    env:
+      # api7/apisix-build-tools commit with the 2.x recipe
+      BUILD_TOOLS_REF: 82ff5275a4b7e17dbee2c12cd69d504519246139
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Check out apisix-build-tools
+        run: |
+          git init -q "$RUNNER_TEMP/apisix-build-tools"
+          git -C "$RUNNER_TEMP/apisix-build-tools" fetch --depth 1 https://github.com/api7/apisix-build-tools "$BUILD_TOOLS_REF"
+          git -C "$RUNNER_TEMP/apisix-build-tools" checkout -q FETCH_HEAD
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cpanminus libpcre3-dev zlib1g-dev
+
+      - name: Build apisix-runtime 2.x with this checkout
+        # Run from this checkout, so the recipe builds it instead of the
+        # pinned apisix-nginx-module.
+        run: runtime_version=2.0.0 "$RUNNER_TEMP/apisix-build-tools/build-apisix-runtime-2.sh"
+
+      - name: Run the apisix-runtime-dev contract test
+        run: '"$RUNNER_TEMP/apisix-build-tools/runtime-2/test/contract-test.sh"'
