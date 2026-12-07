@@ -96,8 +96,9 @@ jobs:
     name: apisix-runtime 2.x contract
 
     env:
-      # api7/apisix-build-tools commit with the 2.x recipe
-      BUILD_TOOLS_REF: 82ff5275a4b7e17dbee2c12cd69d504519246139
+      # The 2.x recipe lives on api7/apisix-build-tools' runtime-2.x branch.
+      # Follow the branch, as the 1.x jobs follow the recipe on master.
+      BUILD_TOOLS_REF: runtime-2.x
 
     steps:
       - name: Check out code
