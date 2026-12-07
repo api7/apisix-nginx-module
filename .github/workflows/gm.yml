@@ -2,9 +2,9 @@ name: Test GM SSL
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 2.x ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 2.x ]
 
 jobs:
   build:
