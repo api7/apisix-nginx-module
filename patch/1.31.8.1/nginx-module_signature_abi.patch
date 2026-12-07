@@ -1,0 +1,41 @@
+diff --git src/core/ngx_module.h src/core/ngx_module.h
+--- src/core/ngx_module.h
++++ src/core/ngx_module.h
+@@ -198,6 +198,27 @@
+ #define NGX_MODULE_SIGNATURE_34  "0"
+ #endif
+ 
++/*
++ * apisix-runtime ABI fingerprint.
++ *
++ * The apisix-runtime build generates objs/ngx_apisix_abi.h after configure.
++ * It defines NGX_APISIX_ABI, a hash of the patched and configured headers.
++ * Appending it to the module signature makes nginx reject, at load time,
++ * a dynamic module built against headers from a different runtime build.
++ * Without the generated header the signature stays unchanged.
++ */
++#if defined(__has_include)
++#if __has_include(<ngx_apisix_abi.h>)
++#include <ngx_apisix_abi.h>
++#endif
++#endif
++
++#if defined(NGX_APISIX_ABI)
++#define NGX_MODULE_SIGNATURE_APISIX  ",apisix-abi:" NGX_APISIX_ABI
++#else
++#define NGX_MODULE_SIGNATURE_APISIX  ""
++#endif
++
+ #define NGX_MODULE_SIGNATURE                                                  \
+     NGX_MODULE_SIGNATURE_0 NGX_MODULE_SIGNATURE_1 NGX_MODULE_SIGNATURE_2      \
+     NGX_MODULE_SIGNATURE_3 NGX_MODULE_SIGNATURE_4 NGX_MODULE_SIGNATURE_5      \
+@@ -210,7 +231,8 @@
+     NGX_MODULE_SIGNATURE_24 NGX_MODULE_SIGNATURE_25 NGX_MODULE_SIGNATURE_26   \
+     NGX_MODULE_SIGNATURE_27 NGX_MODULE_SIGNATURE_28 NGX_MODULE_SIGNATURE_29   \
+     NGX_MODULE_SIGNATURE_30 NGX_MODULE_SIGNATURE_31 NGX_MODULE_SIGNATURE_32   \
+-    NGX_MODULE_SIGNATURE_33 NGX_MODULE_SIGNATURE_34
++    NGX_MODULE_SIGNATURE_33 NGX_MODULE_SIGNATURE_34                           \
++    NGX_MODULE_SIGNATURE_APISIX
+ 
+ 
+ #define NGX_MODULE_V1                                                         \
