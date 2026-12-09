@@ -174,8 +174,8 @@ options untouched: true
 
             local function read_file(path)
                 local f = assert(io.open(path))
-                local content = f:read("*a")
-                f:close()
+                local content = assert(f:read("*a"))
+                assert(f:close())
                 return content
             end
 
@@ -236,8 +236,8 @@ tlshandshake, setclientcert: false, client verify: NONE
 
             local function read_file(path)
                 local f = assert(io.open(path))
-                local content = f:read("*a")
-                f:close()
+                local content = assert(f:read("*a"))
+                assert(f:close())
                 return content
             end
 
