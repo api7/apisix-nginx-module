@@ -153,3 +153,112 @@ stream tls pcall: true, session: true, err: nil
 1 pcall: true, session: true, err: nil
 2 pcall: true, session: true, err: nil
 options untouched: true
+
+
+
+=== TEST 5: sslhandshake and tlshandshake present the certificate set with setclientcert
+--- config
+    listen unix:$TEST_NGINX_HTML_DIR/nginx.sock ssl;
+    ssl_certificate ../../certs/mtls_server.crt;
+    ssl_certificate_key ../../certs/mtls_server.key;
+    ssl_client_certificate ../../certs/mtls_ca.crt;
+    ssl_verify_client optional;
+
+    location = /up {
+        return 200 "$ssl_client_verify\n";
+    }
+
+    location = /t {
+        content_by_lua_block {
+            local ssl = require("ngx.ssl")
+
+            local function read_file(path)
+                local f = assert(io.open(path))
+                local content = f:read("*a")
+                f:close()
+                return content
+            end
+
+            local cert = assert(ssl.parse_pem_cert(read_file("t/certs/mtls_client.crt")))
+            local pkey = assert(ssl.parse_pem_priv_key(read_file("t/certs/mtls_client.key")))
+
+            local handshakes = {
+                sslhandshake = function (sock)
+                    return sock:sslhandshake(false, nil, false)
+                end,
+                tlshandshake = function (sock)
+                    return sock:tlshandshake({reused_session = false})
+                end,
+            }
+
+            for _, name in ipairs({"sslhandshake", "tlshandshake"}) do
+                for _, set_cert in ipairs({true, false}) do
+                    local sock = ngx.socket.tcp()
+                    sock:settimeout(2000)
+                    assert(sock:connect("unix:$TEST_NGINX_HTML_DIR/nginx.sock"))
+                    if set_cert then
+                        assert(sock:setclientcert(cert, pkey))
+                    end
+
+                    assert(handshakes[name](sock))
+                    assert(sock:send("GET /up HTTP/1.0\r\nHost: localhost\r\n\r\n"))
+                    local res = assert(sock:receive("*a"))
+                    ngx.say(name, ", setclientcert: ", set_cert,
+                            ", client verify: ", res:match("\r\n\r\n(%S+)"))
+                    sock:close()
+                end
+            end
+        }
+    }
+--- response_body
+sslhandshake, setclientcert: true, client verify: SUCCESS
+sslhandshake, setclientcert: false, client verify: NONE
+tlshandshake, setclientcert: true, client verify: SUCCESS
+tlshandshake, setclientcert: false, client verify: NONE
+
+
+
+=== TEST 6: a client certificate in the tlshandshake options takes precedence over setclientcert
+--- config
+    listen unix:$TEST_NGINX_HTML_DIR/nginx.sock ssl;
+    ssl_certificate ../../certs/mtls_server.crt;
+    ssl_certificate_key ../../certs/mtls_server.key;
+    ssl_client_certificate ../../certs/mtls_ca.crt;
+    ssl_verify_client optional;
+
+    location = /up {
+        return 200 "$ssl_client_verify\n";
+    }
+
+    location = /t {
+        content_by_lua_block {
+            local ssl = require("ngx.ssl")
+
+            local function read_file(path)
+                local f = assert(io.open(path))
+                local content = f:read("*a")
+                f:close()
+                return content
+            end
+
+            -- test.crt is not signed by mtls_ca.crt
+            local cert = assert(ssl.parse_pem_cert(read_file("t/certs/test.crt")))
+            local pkey = assert(ssl.parse_pem_priv_key(read_file("t/certs/test.key")))
+
+            local sock = ngx.socket.tcp()
+            sock:settimeout(2000)
+            assert(sock:connect("unix:$TEST_NGINX_HTML_DIR/nginx.sock"))
+            assert(sock:setclientcert(cert, pkey))
+            assert(sock:tlshandshake({
+                reused_session = false,
+                client_cert_path = "t/certs/mtls_client.crt",
+                client_priv_key_path = "t/certs/mtls_client.key",
+            }))
+            assert(sock:send("GET /up HTTP/1.0\r\nHost: localhost\r\n\r\n"))
+            local res = assert(sock:receive("*a"))
+            ngx.say("client verify: ", res:match("\r\n\r\n(%S+)"))
+            sock:close()
+        }
+    }
+--- response_body
+client verify: SUCCESS
