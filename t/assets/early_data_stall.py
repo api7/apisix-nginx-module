@@ -6,7 +6,9 @@
 # the server's SSL_write() returns SSL_ERROR_WANT_READ. Reports whether the
 # worker stayed idle meanwhile, then the response status line.
 
+import atexit
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -18,6 +20,7 @@ HOLD = 1.0
 port, pid = int(sys.argv[1]), int(sys.argv[2])
 openssl = os.environ.get("OPENSSL_BIN", "openssl")
 work = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, work, True)
 sess = os.path.join(work, "sess")
 req = os.path.join(work, "req")
 
@@ -27,8 +30,10 @@ with open(req, "w") as f:
 
 def cpu_seconds():
     with open("/proc/%d/stat" % pid) as f:
+        # the fields after "(comm)", starting at field 3 (state)
         fields = f.read().rsplit(")", 1)[1].split()
-    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    utime, stime = int(fields[14 - 3]), int(fields[15 - 3])
+    return (utime + stime) / os.sysconf("SC_CLK_TCK")
 
 
 def split_records(buf):
@@ -46,6 +51,13 @@ result = {}
 
 
 def proxy(listener):
+    try:
+        relay(listener)
+    except Exception as e:
+        result["error"] = repr(e)
+
+
+def relay(listener):
     client, _ = listener.accept()
     server = socket.create_connection(("127.0.0.1", port))
     server_spoke = threading.Event()
@@ -66,7 +78,7 @@ def proxy(listener):
     while len(flight2) < 2:
         data = client.recv(65536)
         if not data:
-            return
+            raise RuntimeError("client closed before its Finished")
         records, buf = split_records(buf + data)
         for r in records:
             if not hello_sent:
@@ -104,17 +116,19 @@ listener.listen(1)
 t = threading.Thread(target=proxy, args=(listener,), daemon=True)
 t.start()
 
-client = subprocess.run([openssl, "s_client",
+s_client = subprocess.run([openssl, "s_client",
                          "-connect", "127.0.0.1:%d" % listener.getsockname()[1],
                          "-tls1_3", "-sess_in", sess, "-early_data", req,
                          "-ign_eof"],
                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, timeout=HOLD + 5)
 t.join(1)
+if t.is_alive() or "error" in result:
+    sys.exit("proxy failed: %s" % result.get("error", "still running"))
 
-out = client.stdout.decode("latin1")
+out = s_client.stdout.decode("latin1")
 print("early data accepted" if "Early data was accepted" in out
       else "early data not accepted")
-print("busy" if result.get("cpu", HOLD) > HOLD / 2 else "idle")
+print("busy" if result["cpu"] > HOLD / 2 else "idle")
 status = [line for line in out.splitlines() if line.startswith("HTTP/")]
 print(status[0].strip() if status else "no response")

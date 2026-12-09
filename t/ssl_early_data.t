@@ -1,8 +1,9 @@
-our $SkipReason;
+our ($SkipReason, $NoDebug);
 
 BEGIN {
     my $nginx_binary = $ENV{'TEST_NGINX_BINARY'} || 'nginx';
     my $version = eval { `$nginx_binary -V 2>&1` } // '';
+    $NoDebug = $version !~ /--with-debug/;
 
     # the CVE-2026-132779 fix is only backported to this bundle
     if ($version !~ m{openresty/1\.31\.9\.}) {
@@ -43,7 +44,7 @@ __DATA__
             local proc = assert(ngx_pipe.spawn({
                 "python3", "$TEST_NGINX_CERT_DIR/../assets/early_data_stall.py",
                 "$TEST_NGINX_SERVER_SSL_PORT", tostring(ngx.worker.pid()),
-            }))
+            }, {merge_stderr = true}))
             proc:set_timeouts(nil, 10000)
             local out = assert(proc:stdout_read_all())
             ngx.print(out)
@@ -54,4 +55,10 @@ __DATA__
 early data accepted
 idle
 HTTP/1.1 200 OK
+--- error_log eval
+# proves the server reached the stall: only a build --with-debug logs it
+$::NoDebug ? [] : ["SSL_write: want read"]
+--- no_error_log
+[error]
+[alert]
 --- timeout: 15
