@@ -6,8 +6,8 @@ BEGIN {
     $NoDebug = $version !~ /--with-debug/;
 
     # the CVE-2026-132779 fix is only backported to this bundle
-    if ($version !~ m{openresty/1\.31\.9\.}) {
-        $SkipReason = "the write filter fix needs OpenResty 1.31.8.1 with nginx 1.31.9";
+    if ($version !~ m{openresty/1\.31\.(?:9|11)\.}) {
+        $SkipReason = "the write filter fix needs nginx 1.31.9 or 1.31.11 from the 1.31.8.1 or 1.31.9.1 patches";
     }
 }
 

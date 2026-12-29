@@ -11,8 +11,8 @@ BEGIN {
     $NoDebug = $version !~ /--with-debug/;
 
     # the takeover patch only exists for this bundle
-    if ($version !~ m{openresty/1\.31\.9\.}) {
-        $SkipReason = "the session ticket takeover needs OpenResty 1.31.8.1 with nginx 1.31.9";
+    if ($version !~ m{openresty/1\.31\.(?:9|11)\.}) {
+        $SkipReason = "the session ticket takeover needs nginx 1.31.9 or 1.31.11 from the 1.31.8.1 or 1.31.9.1 patches";
     }
 }
 

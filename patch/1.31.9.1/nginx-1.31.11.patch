@@ -1,0 +1,1224 @@
+# nginx release-1.31.9..release-1.31.11 diff of src/, auto/ and conf/, unmodified,
+# so the nginx core bundled in OpenResty 1.31.9.1 becomes nginx 1.31.11.
+# The only manual change: src/core/nginx.h only bumps nginx_version and
+# NGINX_VERSION and keeps OpenResty's NGINX_VER line, whose context OpenResty's
+# server_header patch changes. Changes: https://nginx.org/en/CHANGES
+# Drop this file once OpenResty ships nginx >= 1.31.11.
+
+diff --git src/core/nginx.h src/core/nginx.h
+--- src/core/nginx.h
++++ src/core/nginx.h
+@@ -9,8 +9,8 @@
+ #define _NGINX_H_INCLUDED_
+ 
+ 
+-#define nginx_version      1031009
+-#define NGINX_VERSION      "1.31.9"
++#define nginx_version      1031011
++#define NGINX_VERSION      "1.31.11"
+ #define NGINX_VER          "openresty/" NGINX_VERSION ".1"
+ 
+ #ifdef NGX_BUILD
+diff --git src/core/ngx_file.c src/core/ngx_file.c
+--- src/core/ngx_file.c
++++ src/core/ngx_file.c
+@@ -46,7 +46,8 @@ ngx_get_full_name(ngx_pool_t *pool, ngx_str_t *prefix, ngx_str_t *name)
+     }
+ 
+     p = ngx_cpymem(n, prefix->data, len);
+-    ngx_cpystrn(p, name->data, name->len + 1);
++    p = ngx_cpymem(p, name->data, name->len);
++    *p = '\0';
+ 
+     name->len += len;
+     name->data = n;
+@@ -61,6 +62,10 @@ ngx_test_full_name(ngx_str_t *name)
+ #if (NGX_WIN32)
+     u_char  c0, c1;
+ 
++    if (name->len == 0) {
++        return NGX_DECLINED;
++    }
++
+     c0 = name->data[0];
+ 
+     if (name->len < 2) {
+@@ -95,7 +100,7 @@ ngx_test_full_name(ngx_str_t *name)
+ 
+ #else
+ 
+-    if (name->data[0] == '/') {
++    if (name->len > 0 && name->data[0] == '/') {
+         return NGX_OK;
+     }
+ 
+diff --git src/core/ngx_output_chain.c src/core/ngx_output_chain.c
+--- src/core/ngx_output_chain.c
++++ src/core/ngx_output_chain.c
+@@ -670,7 +670,7 @@ ngx_chain_writer(void *data, ngx_chain_t *in)
+ {
+     ngx_chain_writer_ctx_t *ctx = data;
+ 
+-    off_t              size;
++    off_t              size, sent;
+     ngx_chain_t       *cl, *ln, *chain;
+     ngx_connection_t  *c;
+ 
+@@ -787,6 +787,8 @@ ngx_chain_writer(void *data, ngx_chain_t *in)
+         return NGX_OK;
+     }
+ 
++    sent = c->sent;
++
+     chain = c->send_chain(c, ctx->out, ctx->limit);
+ 
+     ngx_log_debug1(NGX_LOG_DEBUG_CORE, c->log, 0,
+@@ -796,7 +798,7 @@ ngx_chain_writer(void *data, ngx_chain_t *in)
+         return NGX_ERROR;
+     }
+ 
+-    if (chain && c->write->ready) {
++    if (chain && c->write->ready && c->sent != sent) {
+         ngx_post_event(c->write, &ngx_posted_next_events);
+     }
+ 
+diff --git src/core/ngx_resolver.c src/core/ngx_resolver.c
+--- src/core/ngx_resolver.c
++++ src/core/ngx_resolver.c
+@@ -1109,7 +1109,10 @@ ngx_resolve_name_locked(ngx_resolver_t *r, ngx_resolver_ctx_t *ctx,
+     if (rc == NGX_DECLINED) {
+         ngx_rbtree_delete(tree, &rn->node);
+ 
+-        ngx_resolver_free(r, rn->query);
++        if (rn->query) {
++            ngx_resolver_free(r, rn->query);
++        }
++
+         ngx_resolver_free(r, rn->name);
+         ngx_resolver_free(r, rn);
+ 
+@@ -2468,7 +2471,7 @@ ngx_resolver_process_a(ngx_resolver_t *r, u_char *buf, size_t n,
+         type = (an->type_hi << 8) + an->type_lo;
+         class = (an->class_hi << 8) + an->class_lo;
+         len = (an->len_hi << 8) + an->len_lo;
+-        ttl = (an->ttl[0] << 24) + (an->ttl[1] << 16)
++        ttl = ((uint32_t) an->ttl[0] << 24) + (an->ttl[1] << 16)
+             + (an->ttl[2] << 8) + (an->ttl[3]);
+ 
+         if (class != 1) {
+@@ -2630,7 +2633,7 @@ ngx_resolver_process_a(ngx_resolver_t *r, u_char *buf, size_t n,
+ 
+             if (type == NGX_RESOLVE_A) {
+ 
+-                addr[j] = htonl((buf[i] << 24) + (buf[i + 1] << 16)
++                addr[j] = htonl(((uint32_t) buf[i] << 24) + (buf[i + 1] << 16)
+                                 + (buf[i + 2] << 8) + (buf[i + 3]));
+ 
+                 if (++j == naddrs) {
+@@ -3025,7 +3028,7 @@ ngx_resolver_process_srv(ngx_resolver_t *r, u_char *buf, size_t n,
+         type = (an->type_hi << 8) + an->type_lo;
+         class = (an->class_hi << 8) + an->class_lo;
+         len = (an->len_hi << 8) + an->len_lo;
+-        ttl = (an->ttl[0] << 24) + (an->ttl[1] << 16)
++        ttl = ((uint32_t) an->ttl[0] << 24) + (an->ttl[1] << 16)
+             + (an->ttl[2] << 8) + (an->ttl[3]);
+ 
+         if (class != 1) {
+@@ -3610,7 +3613,7 @@ valid:
+         type = (an->type_hi << 8) + an->type_lo;
+         class = (an->class_hi << 8) + an->class_lo;
+         len = (an->len_hi << 8) + an->len_lo;
+-        ttl = (an->ttl[0] << 24) + (an->ttl[1] << 16)
++        ttl = ((uint32_t) an->ttl[0] << 24) + (an->ttl[1] << 16)
+             + (an->ttl[2] << 8) + (an->ttl[3]);
+ 
+         if (class != 1) {
+@@ -3979,7 +3982,11 @@ ngx_resolver_create_name_query(ngx_resolver_t *r, ngx_resolver_node_t *rn,
+     ngx_resolver_qs_t   *qs;
+     ngx_resolver_hdr_t  *query;
+ 
+-    nlen = name->len ? (1 + name->len + 1) : 1;
++    if (name->len == 0 || name->len > 253) {
++        return NGX_DECLINED;
++    }
++
++    nlen = 1 + name->len + 1;
+ 
+     len = sizeof(ngx_resolver_hdr_t) + nlen + sizeof(ngx_resolver_qs_t);
+ 
+@@ -4038,17 +4045,13 @@ ngx_resolver_create_name_query(ngx_resolver_t *r, ngx_resolver_node_t *rn,
+     p--;
+     *p-- = '\0';
+ 
+-    if (name->len == 0)  {
+-        return NGX_DECLINED;
+-    }
+-
+     for (s = name->data + name->len - 1; s >= name->data; s--) {
+         if (*s != '.') {
+             *p = *s;
+             len++;
+ 
+         } else {
+-            if (len == 0 || len > 255) {
++            if (len == 0 || len > 63) {
+                 return NGX_DECLINED;
+             }
+ 
+@@ -4059,7 +4062,7 @@ ngx_resolver_create_name_query(ngx_resolver_t *r, ngx_resolver_node_t *rn,
+         p--;
+     }
+ 
+-    if (len == 0 || len > 255) {
++    if (len == 0 || len > 63) {
+         return NGX_DECLINED;
+     }
+ 
+@@ -4107,7 +4110,11 @@ ngx_resolver_create_srv_query(ngx_resolver_t *r, ngx_resolver_node_t *rn,
+     ngx_resolver_qs_t   *qs;
+     ngx_resolver_hdr_t  *query;
+ 
+-    nlen = name->len ? (1 + name->len + 1) : 1;
++    if (name->len == 0 || name->len > 253) {
++        return NGX_DECLINED;
++    }
++
++    nlen = 1 + name->len + 1;
+ 
+     len = sizeof(ngx_resolver_hdr_t) + nlen + sizeof(ngx_resolver_qs_t);
+ 
+@@ -4154,17 +4161,13 @@ ngx_resolver_create_srv_query(ngx_resolver_t *r, ngx_resolver_node_t *rn,
+     p--;
+     *p-- = '\0';
+ 
+-    if (name->len == 0)  {
+-        return NGX_DECLINED;
+-    }
+-
+     for (s = name->data + name->len - 1; s >= name->data; s--) {
+         if (*s != '.') {
+             *p = *s;
+             len++;
+ 
+         } else {
+-            if (len == 0 || len > 255) {
++            if (len == 0 || len > 63) {
+                 return NGX_DECLINED;
+             }
+ 
+@@ -4175,7 +4178,7 @@ ngx_resolver_create_srv_query(ngx_resolver_t *r, ngx_resolver_node_t *rn,
+         p--;
+     }
+ 
+-    if (len == 0 || len > 255) {
++    if (len == 0 || len > 63) {
+         return NGX_DECLINED;
+     }
+ 
+@@ -4302,6 +4305,11 @@ ngx_resolver_copy(ngx_resolver_t *r, ngx_str_t *name, u_char *buf, u_char *src,
+         n = *p++;
+ 
+         if (n == 0) {
++            if (len > 254) {
++                err = "too long name in DNS response";
++                goto invalid;
++            }
++
+             goto done;
+         }
+ 
+diff --git src/event/ngx_event_openssl.c src/event/ngx_event_openssl.c
+--- src/event/ngx_event_openssl.c
++++ src/event/ngx_event_openssl.c
+@@ -3033,7 +3033,10 @@ ngx_ssl_handle_recv(ngx_connection_t *c, int n)
+ 
+         if (c->ssl->saved_write_handler) {
+ 
+-            c->write->handler = c->ssl->saved_write_handler;
++            if (c->write->handler == ngx_ssl_write_handler) {
++                c->write->handler = c->ssl->saved_write_handler;
++            }
++
+             c->ssl->saved_write_handler = NULL;
+             c->write->ready = 1;
+ 
+@@ -3057,7 +3060,10 @@ ngx_ssl_handle_recv(ngx_connection_t *c, int n)
+ 
+         if (c->ssl->saved_write_handler) {
+ 
+-            c->write->handler = c->ssl->saved_write_handler;
++            if (c->write->handler == ngx_ssl_write_handler) {
++                c->write->handler = c->ssl->saved_write_handler;
++            }
++
+             c->ssl->saved_write_handler = NULL;
+             c->write->ready = 1;
+ 
+@@ -3087,7 +3093,7 @@ ngx_ssl_handle_recv(ngx_connection_t *c, int n)
+          * we do not set the timer because there is already the read event timer
+          */
+ 
+-        if (c->ssl->saved_write_handler == NULL) {
++        if (c->write->handler != ngx_ssl_write_handler) {
+             c->ssl->saved_write_handler = c->write->handler;
+             c->write->handler = ngx_ssl_write_handler;
+         }
+@@ -3159,6 +3165,44 @@ ngx_ssl_send_chain(ngx_connection_t *c, ngx_chain_t *in, off_t limit)
+                 continue;
+             }
+ 
++            if (!ngx_buf_in_memory(in->buf)) {
++                ngx_log_error(NGX_LOG_ALERT, c->log, 0,
++                              "bad buf in SSL output chain "
++                              "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                              in->buf->temporary,
++                              in->buf->recycled,
++                              in->buf->in_file,
++                              in->buf->start,
++                              in->buf->pos,
++                              in->buf->last,
++                              in->buf->file,
++                              in->buf->file_pos,
++                              in->buf->file_last);
++
++                ngx_debug_point();
++
++                return NGX_CHAIN_ERROR;
++            }
++
++            if (in->buf->last < in->buf->pos) {
++                ngx_log_error(NGX_LOG_ALERT, c->log, 0,
++                              "negative size buf in SSL output chain "
++                              "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                              in->buf->temporary,
++                              in->buf->recycled,
++                              in->buf->in_file,
++                              in->buf->start,
++                              in->buf->pos,
++                              in->buf->last,
++                              in->buf->file,
++                              in->buf->file_pos,
++                              in->buf->file_last);
++
++                ngx_debug_point();
++
++                return NGX_CHAIN_ERROR;
++            }
++
+             n = ngx_ssl_write(c, in->buf->pos, in->buf->last - in->buf->pos);
+ 
+             if (n == NGX_ERROR) {
+@@ -3228,6 +3272,44 @@ ngx_ssl_send_chain(ngx_connection_t *c, ngx_chain_t *in, off_t limit)
+                 break;
+             }
+ 
++            if (!ngx_buf_in_memory(in->buf)) {
++                ngx_log_error(NGX_LOG_ALERT, c->log, 0,
++                              "bad buf in SSL output chain "
++                              "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                              in->buf->temporary,
++                              in->buf->recycled,
++                              in->buf->in_file,
++                              in->buf->start,
++                              in->buf->pos,
++                              in->buf->last,
++                              in->buf->file,
++                              in->buf->file_pos,
++                              in->buf->file_last);
++
++                ngx_debug_point();
++
++                return NGX_CHAIN_ERROR;
++            }
++
++            if (in->buf->last < in->buf->pos) {
++                ngx_log_error(NGX_LOG_ALERT, c->log, 0,
++                              "negative size buf in SSL output chain "
++                              "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                              in->buf->temporary,
++                              in->buf->recycled,
++                              in->buf->in_file,
++                              in->buf->start,
++                              in->buf->pos,
++                              in->buf->last,
++                              in->buf->file,
++                              in->buf->file_pos,
++                              in->buf->file_last);
++
++                ngx_debug_point();
++
++                return NGX_CHAIN_ERROR;
++            }
++
+             size = in->buf->last - in->buf->pos;
+ 
+             if (size > buf->end - buf->last) {
+@@ -3360,7 +3442,10 @@ ngx_ssl_write(ngx_connection_t *c, u_char *data, size_t size)
+ 
+         if (c->ssl->saved_read_handler) {
+ 
+-            c->read->handler = c->ssl->saved_read_handler;
++            if (c->read->handler == ngx_ssl_read_handler) {
++                c->read->handler = c->ssl->saved_read_handler;
++            }
++
+             c->ssl->saved_read_handler = NULL;
+             c->read->ready = 1;
+ 
+@@ -3398,7 +3483,10 @@ ngx_ssl_write(ngx_connection_t *c, u_char *data, size_t size)
+ 
+         if (c->ssl->saved_read_handler) {
+ 
+-            c->read->handler = c->ssl->saved_read_handler;
++            if (c->read->handler == ngx_ssl_read_handler) {
++                c->read->handler = c->ssl->saved_read_handler;
++            }
++
+             c->ssl->saved_read_handler = NULL;
+             c->read->ready = 1;
+ 
+@@ -3429,7 +3517,7 @@ ngx_ssl_write(ngx_connection_t *c, u_char *data, size_t size)
+          * the write event timer
+          */
+ 
+-        if (c->ssl->saved_read_handler == NULL) {
++        if (c->read->handler != ngx_ssl_read_handler) {
+             c->ssl->saved_read_handler = c->read->handler;
+             c->read->handler = ngx_ssl_read_handler;
+         }
+@@ -3471,7 +3559,10 @@ ngx_ssl_write_early(ngx_connection_t *c, u_char *data, size_t size)
+ 
+         if (c->ssl->saved_read_handler) {
+ 
+-            c->read->handler = c->ssl->saved_read_handler;
++            if (c->read->handler == ngx_ssl_read_handler) {
++                c->read->handler = c->ssl->saved_read_handler;
++            }
++
+             c->ssl->saved_read_handler = NULL;
+             c->read->ready = 1;
+ 
+@@ -3505,7 +3596,10 @@ ngx_ssl_write_early(ngx_connection_t *c, u_char *data, size_t size)
+ 
+         if (c->ssl->saved_read_handler) {
+ 
+-            c->read->handler = c->ssl->saved_read_handler;
++            if (c->read->handler == ngx_ssl_read_handler) {
++                c->read->handler = c->ssl->saved_read_handler;
++            }
++
+             c->ssl->saved_read_handler = NULL;
+             c->read->ready = 1;
+ 
+@@ -3544,7 +3638,7 @@ ngx_ssl_write_early(ngx_connection_t *c, u_char *data, size_t size)
+          * the write event timer
+          */
+ 
+-        if (c->ssl->saved_read_handler == NULL) {
++        if (c->read->handler != ngx_ssl_read_handler) {
+             c->ssl->saved_read_handler = c->read->handler;
+             c->read->handler = ngx_ssl_read_handler;
+         }
+@@ -3608,7 +3702,10 @@ ngx_ssl_sendfile(ngx_connection_t *c, ngx_buf_t *file, size_t size)
+ 
+         if (c->ssl->saved_read_handler) {
+ 
+-            c->read->handler = c->ssl->saved_read_handler;
++            if (c->read->handler == ngx_ssl_read_handler) {
++                c->read->handler = c->ssl->saved_read_handler;
++            }
++
+             c->ssl->saved_read_handler = NULL;
+             c->read->ready = 1;
+ 
+@@ -3676,7 +3773,10 @@ ngx_ssl_sendfile(ngx_connection_t *c, ngx_buf_t *file, size_t size)
+ 
+         if (c->ssl->saved_read_handler) {
+ 
+-            c->read->handler = c->ssl->saved_read_handler;
++            if (c->read->handler == ngx_ssl_read_handler) {
++                c->read->handler = c->ssl->saved_read_handler;
++            }
++
+             c->ssl->saved_read_handler = NULL;
+             c->read->ready = 1;
+ 
+@@ -3724,7 +3824,7 @@ ngx_ssl_sendfile(ngx_connection_t *c, ngx_buf_t *file, size_t size)
+          * the write event timer
+          */
+ 
+-        if (c->ssl->saved_read_handler == NULL) {
++        if (c->read->handler != ngx_ssl_read_handler) {
+             c->ssl->saved_read_handler = c->read->handler;
+             c->read->handler = ngx_ssl_read_handler;
+         }
+@@ -5794,6 +5894,15 @@ ngx_ssl_get_curve(ngx_connection_t *c, ngx_pool_t *pool, ngx_str_t *s)
+     int          nid;
+     const char  *name;
+ 
++#if (OPENSSL_VERSION_NUMBER < 0x30500000L)
++
++    if (SSL_get0_session(c->ssl->connection) == NULL) {
++        s->len = 0;
++        return NGX_OK;
++    }
++
++#endif
++
+     nid = SSL_get_negotiated_group(c->ssl->connection);
+ 
+     if (nid != NID_undef) {
+diff --git src/event/ngx_event_openssl_cache.c src/event/ngx_event_openssl_cache.c
+--- src/event/ngx_event_openssl_cache.c
++++ src/event/ngx_event_openssl_cache.c
+@@ -293,7 +293,8 @@ ngx_ssl_cache_fetch(ngx_conf_t *cf, ngx_uint_t index, char **err,
+     cn->mtime = mtime;
+     cn->uniq = uniq;
+ 
+-    ngx_cpystrn(cn->id.data, id.data, id.len + 1);
++    ngx_memcpy(cn->id.data, id.data, id.len);
++    cn->id.data[id.len] = '\0';
+ 
+     ngx_queue_init(&cn->queue);
+ 
+@@ -417,7 +418,8 @@ ngx_ssl_cache_connection_fetch(ngx_ssl_cache_t *cache, ngx_pool_t *pool,
+     cn->value = value;
+     cn->created = now;
+ 
+-    ngx_cpystrn(cn->id.data, id.data, id.len + 1);
++    ngx_memcpy(cn->id.data, id.data, id.len);
++    cn->id.data[id.len] = '\0';
+ 
+     if (id.type == NGX_SSL_CACHE_PATH) {
+ 
+diff --git src/event/quic/ngx_event_quic.c src/event/quic/ngx_event_quic.c
+--- src/event/quic/ngx_event_quic.c
++++ src/event/quic/ngx_event_quic.c
+@@ -345,7 +345,6 @@ ngx_quic_new_connection(ngx_connection_t *c, ngx_quic_conf_t *conf,
+     }
+ 
+     c->idle = 1;
+-    ngx_reusable_connection(c, 1);
+ 
+     ngx_log_debug0(NGX_LOG_DEBUG_EVENT, c->log, 0,
+                    "quic connection created");
+diff --git src/event/quic/ngx_event_quic_connid.c src/event/quic/ngx_event_quic_connid.c
+--- src/event/quic/ngx_event_quic_connid.c
++++ src/event/quic/ngx_event_quic_connid.c
+@@ -81,6 +81,20 @@ ngx_quic_handle_new_connection_id_frame(ngx_connection_t *c,
+ 
+     qc = ngx_quic_get_connection(c);
+ 
++    if (qc->path->cid->len == 0) {
++        /*
++         * RFC 9000, 19.15.  NEW_CONNECTION_ID Frames
++         *
++         *  An endpoint that is sending packets with a zero-length
++         *  Destination Connection ID MUST treat receipt of
++         *  a NEW_CONNECTION_ID frame as a connection error of type
++         *  PROTOCOL_VIOLATION.
++         */
++        qc->error = NGX_QUIC_ERR_PROTOCOL_VIOLATION;
++        qc->error_reason = "new connection id from client with zero-length id";
++        return NGX_ERROR;
++    }
++
+     if (f->seqnum < qc->max_retired_seqnum) {
+         /*
+          * RFC 9000, 19.15.  NEW_CONNECTION_ID Frame
+@@ -330,7 +344,8 @@ ngx_quic_next_client_id(ngx_connection_t *c)
+     {
+         cid = ngx_queue_data(q, ngx_quic_client_id_t, queue);
+ 
+-        if (!cid->used) {
++        if (!cid->used || cid->len == 0) {
++            /* a zero-length client id is used on all paths */
+             return cid;
+         }
+     }
+diff --git src/event/quic/ngx_event_quic_frames.c src/event/quic/ngx_event_quic_frames.c
+--- src/event/quic/ngx_event_quic_frames.c
++++ src/event/quic/ngx_event_quic_frames.c
+@@ -603,6 +603,25 @@ ngx_quic_write_buffer(ngx_connection_t *c, ngx_quic_buffer_t *qb,
+                 continue;
+             }
+ 
++            if (in->buf->last < in->buf->pos) {
++                ngx_log_error(NGX_LOG_ALERT, c->log, 0,
++                              "negative size buf in quic write buffer "
++                              "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                              in->buf->temporary,
++                              in->buf->recycled,
++                              in->buf->in_file,
++                              in->buf->start,
++                              in->buf->pos,
++                              in->buf->last,
++                              in->buf->file,
++                              in->buf->file_pos,
++                              in->buf->file_last);
++
++                ngx_debug_point();
++
++                return NGX_CHAIN_ERROR;
++            }
++
+             if (p == b->last || limit == 0) {
+                 break;
+             }
+diff --git src/event/quic/ngx_event_quic_migration.c src/event/quic/ngx_event_quic_migration.c
+--- src/event/quic/ngx_event_quic_migration.c
++++ src/event/quic/ngx_event_quic_migration.c
+@@ -40,7 +40,9 @@ ngx_quic_handle_path_challenge_frame(ngx_connection_t *c,
+     ngx_quic_frame_t       *fp;
+     ngx_quic_connection_t  *qc;
+ 
+-    if (pkt->level != NGX_QUIC_ENCRYPTION_APPLICATION || pkt->path_challenged) {
++    if (pkt->level != NGX_QUIC_ENCRYPTION_APPLICATION || pkt->path_challenged
++        || pkt->path->cid == NULL)
++    {
+         ngx_log_debug0(NGX_LOG_DEBUG_EVENT, c->log, 0,
+                        "quic ignoring PATH_CHALLENGE");
+         return NGX_OK;
+@@ -194,7 +196,9 @@ valid:
+ 
+     path->validated = 1;
+ 
+-    ngx_quic_set_connection_path(c, path);
++    if (path == qc->path) {
++        ngx_quic_set_connection_path(c, path);
++    }
+ 
+     if (path->mtu_unvalidated) {
+         path->mtu_unvalidated = 0;
+@@ -416,14 +420,18 @@ ngx_quic_free_path(ngx_connection_t *c, ngx_quic_path_t *path)
+ 
+     /*
+      * invalidate CID that is no longer usable for any other path;
+-     * this also requests new CIDs from client
++     * this also requests new CIDs from client;
++     * a zero-length CID is used on all paths and cannot be retired
+      */
+-    if (path->cid) {
++    if (path->cid && path->cid->len) {
+         if (ngx_quic_free_client_id(c, path->cid) != NGX_OK) {
+             return NGX_ERROR;
+         }
+     }
+ 
++    /* a freed path has no client id; pkt->path may still reference it */
++    path->cid = NULL;
++
+     ngx_log_debug2(NGX_LOG_DEBUG_EVENT, c->log, 0,
+                    "quic path seq:%uL addr:%V retired",
+                    path->seqnum, &path->addr_text);
+@@ -459,6 +467,11 @@ ngx_quic_handle_migration(ngx_connection_t *c, ngx_quic_header_t *pkt)
+ 
+     /* got non-probing packet via non-active path */
+ 
++    if (pkt->path->cid == NULL) {
++        /* the path was retired while handling the packet */
++        return NGX_OK;
++    }
++
+     qc = ngx_quic_get_connection(c);
+ 
+     ctx = ngx_quic_get_send_ctx(qc, pkt->level);
+@@ -810,6 +823,8 @@ ngx_quic_expire_path_validation(ngx_connection_t *c, ngx_quic_path_t *path)
+         qc->path = bkp;
+         qc->path->tag = NGX_QUIC_PATH_ACTIVE;
+ 
++        ngx_quic_set_connection_path(c, qc->path);
++
+         ngx_log_error(NGX_LOG_INFO, c->log, 0,
+                       "quic path seq:%uL addr:%V is restored from backup",
+                       qc->path->seqnum, &qc->path->addr_text);
+diff --git src/event/quic/ngx_event_quic_ssl.c src/event/quic/ngx_event_quic_ssl.c
+--- src/event/quic/ngx_event_quic_ssl.c
++++ src/event/quic/ngx_event_quic_ssl.c
+@@ -88,21 +88,28 @@ ngx_quic_cbs_send(ngx_ssl_conn_t *ssl_conn,
+     SSL_get0_alpn_selected(ssl_conn, &alpn_data, &alpn_len);
+ 
+     if (alpn_len == 0) {
+-        qc->error = NGX_QUIC_ERR_CRYPTO(SSL_AD_NO_APPLICATION_PROTOCOL);
+-        qc->error_reason = "missing ALPN extension";
++        if (qc->error == 0) {
++            qc->error = NGX_QUIC_ERR_CRYPTO(SSL_AD_NO_APPLICATION_PROTOCOL);
++            qc->error_reason = "missing ALPN extension";
++
++            ngx_log_error(NGX_LOG_INFO, c->log, 0,
++                          "quic missing ALPN extension");
++        }
+ 
+-        ngx_log_error(NGX_LOG_INFO, c->log, 0,
+-                      "quic missing ALPN extension");
+         return 1;
+     }
+ 
+     if (!qc->client_tp_done) {
+         /* RFC 9001, 8.2.  QUIC Transport Parameters Extension */
+-        qc->error = NGX_QUIC_ERR_CRYPTO(SSL_AD_MISSING_EXTENSION);
+-        qc->error_reason = "missing transport parameters";
+ 
+-        ngx_log_error(NGX_LOG_INFO, c->log, 0,
+-                      "missing transport parameters");
++        if (qc->error == 0) {
++            qc->error = NGX_QUIC_ERR_CRYPTO(SSL_AD_MISSING_EXTENSION);
++            qc->error_reason = "missing transport parameters";
++
++            ngx_log_error(NGX_LOG_INFO, c->log, 0,
++                          "missing transport parameters");
++        }
++
+         return 1;
+     }
+ 
+diff --git src/event/quic/ngx_event_quic_streams.c src/event/quic/ngx_event_quic_streams.c
+--- src/event/quic/ngx_event_quic_streams.c
++++ src/event/quic/ngx_event_quic_streams.c
+@@ -638,6 +638,10 @@ ngx_quic_do_init_streams(ngx_connection_t *c)
+ 
+     qc->streams.initialized = 1;
+ 
++    if (ngx_quic_can_shutdown(c) == NGX_OK) {
++        ngx_reusable_connection(c, 1);
++    }
++
+     if (!qc->closing && qc->close.timer_set) {
+         ngx_del_timer(&qc->close);
+     }
+diff --git src/event/quic/ngx_event_quic_transport.c src/event/quic/ngx_event_quic_transport.c
+--- src/event/quic/ngx_event_quic_transport.c
++++ src/event/quic/ngx_event_quic_transport.c
+@@ -129,7 +129,7 @@ static size_t ngx_quic_create_retire_connection_id(u_char *p,
+ static size_t ngx_quic_create_close(u_char *p, ngx_quic_frame_t *f);
+ 
+ static ngx_int_t ngx_quic_parse_transport_param(u_char *p, u_char *end,
+-    uint16_t id, ngx_quic_tp_t *dst);
++    uint64_t id, ngx_quic_tp_t *dst);
+ 
+ 
+ uint32_t  ngx_quic_versions[] = {
+@@ -1616,7 +1616,7 @@ ngx_quic_create_max_streams(u_char *p, ngx_quic_max_streams_frame_t *ms)
+ 
+ 
+ static ngx_int_t
+-ngx_quic_parse_transport_param(u_char *p, u_char *end, uint16_t id,
++ngx_quic_parse_transport_param(u_char *p, u_char *end, uint64_t id,
+     ngx_quic_tp_t *dst)
+ {
+     uint64_t   varint;
+diff --git src/http/modules/ngx_http_mp4_module.c src/http/modules/ngx_http_mp4_module.c
+--- src/http/modules/ngx_http_mp4_module.c
++++ src/http/modules/ngx_http_mp4_module.c
+@@ -969,6 +969,12 @@ ngx_http_mp4_read_atom(ngx_http_mp4_file_t *mp4,
+ 
+     while (mp4->offset < end) {
+ 
++        if (end - mp4->offset < (off_t) sizeof(uint32_t)) {
++            ngx_log_error(NGX_LOG_ERR, mp4->file.log, 0,
++                          "\"%s\" mp4 atom is truncated", mp4->file.name.data);
++            return NGX_ERROR;
++        }
++
+         if (ngx_http_mp4_read(mp4, sizeof(uint32_t)) != NGX_OK) {
+             return NGX_ERROR;
+         }
+@@ -987,6 +993,14 @@ ngx_http_mp4_read_atom(ngx_http_mp4_file_t *mp4,
+ 
+             if (atom_size == 1) {
+ 
++                if (end - mp4->offset < (off_t) sizeof(ngx_mp4_atom_header64_t))
++                {
++                    ngx_log_error(NGX_LOG_ERR, mp4->file.log, 0,
++                                  "\"%s\" mp4 atom is truncated",
++                                  mp4->file.name.data);
++                    return NGX_ERROR;
++                }
++
+                 if (ngx_http_mp4_read(mp4, sizeof(ngx_mp4_atom_header64_t))
+                     != NGX_OK)
+                 {
+@@ -1013,6 +1027,15 @@ ngx_http_mp4_read_atom(ngx_http_mp4_file_t *mp4,
+             }
+         }
+ 
++        if (atom_size > (uint64_t) (NGX_MAX_OFF_T_VALUE - mp4->offset)
++            || mp4->offset + (off_t) atom_size > end)
++        {
++            ngx_log_error(NGX_LOG_ERR, mp4->file.log, 0,
++                          "\"%s\" mp4 atom too large:%uL",
++                          mp4->file.name.data, atom_size);
++            return NGX_ERROR;
++        }
++
+         if (ngx_http_mp4_read(mp4, sizeof(ngx_mp4_atom_header_t)) != NGX_OK) {
+             return NGX_ERROR;
+         }
+@@ -1024,15 +1047,6 @@ ngx_http_mp4_read_atom(ngx_http_mp4_file_t *mp4,
+                        "mp4 atom: %*s @%O:%uL",
+                        (size_t) 4, atom_name, mp4->offset, atom_size);
+ 
+-        if (atom_size > (uint64_t) (NGX_MAX_OFF_T_VALUE - mp4->offset)
+-            || mp4->offset + (off_t) atom_size > end)
+-        {
+-            ngx_log_error(NGX_LOG_ERR, mp4->file.log, 0,
+-                          "\"%s\" mp4 atom too large:%uL",
+-                          mp4->file.name.data, atom_size);
+-            return NGX_ERROR;
+-        }
+-
+         for (n = 0; atom[n].name; n++) {
+ 
+             if (ngx_strncmp(atom_name, atom[n].name, 4) == 0) {
+diff --git src/http/ngx_http_core_module.c src/http/ngx_http_core_module.c
+--- src/http/ngx_http_core_module.c
++++ src/http/ngx_http_core_module.c
+@@ -2039,6 +2039,8 @@ ngx_http_map_uri_to_path(ngx_http_request_t *r, ngx_str_t *path,
+             return NULL;
+         }
+ 
++        path->data[path->len - reserved] = '\0';
++
+         if (ngx_get_full_name(r->pool, (ngx_str_t *) &ngx_cycle->prefix, path)
+             != NGX_OK)
+         {
+diff --git src/http/ngx_http_request.c src/http/ngx_http_request.c
+--- src/http/ngx_http_request.c
++++ src/http/ngx_http_request.c
+@@ -3031,7 +3031,7 @@ ngx_http_finalize_connection(ngx_http_request_t *r)
+ 
+     if (r->main->count != 1) {
+ 
+-        if (r->discard_body) {
++        if (r == r->main && r->discard_body) {
+             r->read_event_handler = ngx_http_discarded_request_body_handler;
+             ngx_add_timer(r->connection->read, clcf->lingering_timeout);
+ 
+@@ -3096,7 +3096,7 @@ ngx_http_set_write_handler(ngx_http_request_t *r)
+ 
+     r->http_state = NGX_HTTP_WRITING_REQUEST_STATE;
+ 
+-    r->read_event_handler = r->discard_body ?
++    r->read_event_handler = (r == r->main && r->discard_body) ?
+                                 ngx_http_discarded_request_body_handler:
+                                 ngx_http_test_reading;
+     r->write_event_handler = ngx_http_writer;
+diff --git src/http/ngx_http_upstream.c src/http/ngx_http_upstream.c
+--- src/http/ngx_http_upstream.c
++++ src/http/ngx_http_upstream.c
+@@ -2092,7 +2092,8 @@ ngx_http_upstream_ssl_name(ngx_http_request_t *r, ngx_http_upstream_t *u,
+         return NGX_ERROR;
+     }
+ 
+-    (void) ngx_cpystrn(p, name.data, name.len + 1);
++    ngx_memcpy(p, name.data, name.len);
++    p[name.len] = '\0';
+ 
+     name.data = p;
+ 
+diff --git src/http/ngx_http_variables.c src/http/ngx_http_variables.c
+--- src/http/ngx_http_variables.c
++++ src/http/ngx_http_variables.c
+@@ -36,6 +36,8 @@ static ngx_int_t ngx_http_variable_unknown_header_out(ngx_http_request_t *r,
+     ngx_http_variable_value_t *v, uintptr_t data);
+ static ngx_int_t ngx_http_variable_unknown_trailer_out(ngx_http_request_t *r,
+     ngx_http_variable_value_t *v, uintptr_t data);
++static ngx_int_t ngx_http_unknown_header_match(ngx_table_elt_t *header,
++    ngx_str_t *var, size_t prefix);
+ static ngx_int_t ngx_http_variable_request_line(ngx_http_request_t *r,
+     ngx_http_variable_value_t *v, uintptr_t data);
+ static ngx_int_t ngx_http_variable_cookie(ngx_http_request_t *r,
+@@ -936,15 +938,15 @@ ngx_http_variable_unknown_header(ngx_http_request_t *r,
+     ngx_http_variable_value_t *v, ngx_str_t *var,
+     ngx_list_part_t *part, size_t prefix)
+ {
+-    u_char           *p, ch;
++    u_char           *p, *end;
+     size_t            len;
+-    ngx_uint_t        i, n;
+-    ngx_table_elt_t  *header, *h, **ph;
++    ngx_uint_t        i;
++    ngx_list_part_t  *start;
++    ngx_table_elt_t  *header, *h;
+ 
+-    ph = &h;
+-#if (NGX_SUPPRESS_WARN)
++    h = NULL;
++    start = part;
+     len = 0;
+-#endif
+ 
+     header = part->elts;
+ 
+@@ -960,41 +962,15 @@ ngx_http_variable_unknown_header(ngx_http_request_t *r,
+             i = 0;
+         }
+ 
+-        if (header[i].hash == 0) {
+-            continue;
+-        }
+-
+-        if (header[i].key.len != var->len - prefix) {
+-            continue;
+-        }
+-
+-        for (n = 0; n < var->len - prefix; n++) {
+-            ch = header[i].key.data[n];
+-
+-            if (ch >= 'A' && ch <= 'Z') {
+-                ch |= 0x20;
+-
+-            } else if (ch == '-') {
+-                ch = '_';
+-            }
+-
+-            if (var->data[n + prefix] != ch) {
+-                break;
+-            }
+-        }
+-
+-        if (n != var->len - prefix) {
++        if (ngx_http_unknown_header_match(&header[i], var, prefix) != NGX_OK) {
+             continue;
+         }
+ 
+         len += header[i].value.len + 2;
+ 
+-        *ph = &header[i];
+-        ph = &header[i].next;
++        h = &header[i];
+     }
+ 
+-    *ph = NULL;
+-
+     if (h == NULL) {
+         v->not_found = 1;
+         return NGX_OK;
+@@ -1002,7 +978,7 @@ ngx_http_variable_unknown_header(ngx_http_request_t *r,
+ 
+     len -= 2;
+ 
+-    if (h->next == NULL) {
++    if (len == h->value.len) {
+ 
+         v->len = h->value.len;
+         v->valid = 1;
+@@ -1024,17 +1000,68 @@ ngx_http_variable_unknown_header(ngx_http_request_t *r,
+     v->not_found = 0;
+     v->data = p;
+ 
+-    for ( ;; ) {
++    end = p + len;
++
++    part = start;
++    header = part->elts;
++
++    for (i = 0; /* void */ ; i++) {
++
++        if (i >= part->nelts) {
++            if (part->next == NULL) {
++                break;
++            }
++
++            part = part->next;
++            header = part->elts;
++            i = 0;
++        }
++
++        if (ngx_http_unknown_header_match(&header[i], var, prefix) != NGX_OK) {
++            continue;
++        }
+ 
+-        p = ngx_copy(p, h->value.data, h->value.len);
++        p = ngx_copy(p, header[i].value.data, header[i].value.len);
+ 
+-        if (h->next == NULL) {
++        if (p == end) {
+             break;
+         }
+ 
+         *p++ = ','; *p++ = ' ';
++    }
++
++    return NGX_OK;
++}
++
+ 
+-        h = h->next;
++static ngx_int_t
++ngx_http_unknown_header_match(ngx_table_elt_t *header, ngx_str_t *var,
++    size_t prefix)
++{
++    u_char      ch;
++    ngx_uint_t  n;
++
++    if (header->hash == 0) {
++        return NGX_DECLINED;
++    }
++
++    if (header->key.len != var->len - prefix) {
++        return NGX_DECLINED;
++    }
++
++    for (n = 0; n < var->len - prefix; n++) {
++        ch = header->key.data[n];
++
++        if (ch >= 'A' && ch <= 'Z') {
++            ch |= 0x20;
++
++        } else if (ch == '-') {
++            ch = '_';
++        }
++
++        if (var->data[n + prefix] != ch) {
++            return NGX_DECLINED;
++        }
+     }
+ 
+     return NGX_OK;
+diff --git src/http/ngx_http_write_filter_module.c src/http/ngx_http_write_filter_module.c
+--- src/http/ngx_http_write_filter_module.c
++++ src/http/ngx_http_write_filter_module.c
+@@ -47,7 +47,7 @@ ngx_module_t  ngx_http_write_filter_module = {
+ ngx_int_t
+ ngx_http_write_filter(ngx_http_request_t *r, ngx_chain_t *in)
+ {
+-    off_t                      size, sent, nsent, limit;
++    off_t                      size, sent, psent, nsent, limit;
+     ngx_uint_t                 last, flush, sync;
+     ngx_msec_t                 delay;
+     ngx_chain_t               *cl, *ln, **ll, *chain;
+@@ -308,13 +308,14 @@ ngx_http_write_filter(ngx_http_request_t *r, ngx_chain_t *in)
+ 
+     if (r->limit_rate) {
+ 
++        psent = sent;
+         nsent = c->sent;
+ 
+         if (r->limit_rate_after) {
+ 
+-            sent -= r->limit_rate_after;
+-            if (sent < 0) {
+-                sent = 0;
++            psent -= r->limit_rate_after;
++            if (psent < 0) {
++                psent = 0;
+             }
+ 
+             nsent -= r->limit_rate_after;
+@@ -323,7 +324,7 @@ ngx_http_write_filter(ngx_http_request_t *r, ngx_chain_t *in)
+             }
+         }
+ 
+-        delay = (ngx_msec_t) ((nsent - sent) * 1000 / r->limit_rate);
++        delay = (ngx_msec_t) ((nsent - psent) * 1000 / r->limit_rate);
+ 
+         if (delay > 0) {
+             c->write->delayed = 1;
+@@ -331,7 +332,7 @@ ngx_http_write_filter(ngx_http_request_t *r, ngx_chain_t *in)
+         }
+     }
+ 
+-    if (chain && c->write->ready && !c->write->delayed) {
++    if (chain && c->write->ready && !c->write->delayed && sent != c->sent) {
+         ngx_post_event(c->write, &ngx_posted_next_events);
+     }
+ 
+diff --git src/http/v2/ngx_http_v2.c src/http/v2/ngx_http_v2.c
+--- src/http/v2/ngx_http_v2.c
++++ src/http/v2/ngx_http_v2.c
+@@ -2358,7 +2358,7 @@ ngx_http_v2_state_settings_params(ngx_http_v2_connection_t *h2c, u_char *pos,
+         if (ngx_http_v2_adjust_windows(h2c, h2c->state.window_delta) != NGX_OK)
+         {
+             return ngx_http_v2_connection_error(h2c,
+-                                                NGX_HTTP_V2_INTERNAL_ERROR);
++                                                NGX_HTTP_V2_FLOW_CTRL_ERROR);
+         }
+ 
+         h2c->state.window_delta = 0;
+@@ -5069,14 +5069,13 @@ ngx_http_v2_adjust_windows(ngx_http_v2_connection_t *h2c, ssize_t delta)
+                 && stream->send_window
+                       > (ssize_t) (NGX_HTTP_V2_MAX_WINDOW - delta))
+             {
+-                if (ngx_http_v2_terminate_stream(h2c, stream,
+-                                                 NGX_HTTP_V2_FLOW_CTRL_ERROR)
+-                    == NGX_ERROR)
+-                {
+-                    return NGX_ERROR;
+-                }
+-
+-                continue;
++                ngx_log_error(NGX_LOG_INFO, h2c->connection->log, 0,
++                              "client violated flow control for stream %ui: "
++                              "received INITIAL_WINDOW_SIZE "
++                              "with window increment %uz "
++                              "not allowed for window %z",
++                              node->id, delta, stream->send_window);
++                return NGX_ERROR;
+             }
+ 
+             stream->send_window += delta;
+diff --git src/mail/ngx_mail_auth_http_module.c src/mail/ngx_mail_auth_http_module.c
+--- src/mail/ngx_mail_auth_http_module.c
++++ src/mail/ngx_mail_auth_http_module.c
+@@ -873,6 +873,12 @@ ngx_mail_auth_sleep_handler(ngx_event_t *rev)
+     c = rev->data;
+     s = c->data;
+ 
++    if (c->close) {
++        ngx_log_error(NGX_LOG_INFO, c->log, 0, "shutdown timeout");
++        ngx_mail_close_connection(c);
++        return;
++    }
++
+     if (rev->timedout) {
+ 
+         rev->timedout = 0;
+diff --git src/os/unix/ngx_solaris_sendfilev_chain.c src/os/unix/ngx_solaris_sendfilev_chain.c
+--- src/os/unix/ngx_solaris_sendfilev_chain.c
++++ src/os/unix/ngx_solaris_sendfilev_chain.c
+@@ -97,6 +97,25 @@ ngx_solaris_sendfilev_chain(ngx_connection_t *c, ngx_chain_t *in, off_t limit)
+             if (ngx_buf_in_memory_only(cl->buf)) {
+                 fd = SFV_FD_SELF;
+ 
++                if (cl->buf->last < cl->buf->pos) {
++                    ngx_log_error(NGX_LOG_ALERT, c->log, 0,
++                                  "negative size buf in output chain "
++                                  "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                                  cl->buf->temporary,
++                                  cl->buf->recycled,
++                                  cl->buf->in_file,
++                                  cl->buf->start,
++                                  cl->buf->pos,
++                                  cl->buf->last,
++                                  cl->buf->file,
++                                  cl->buf->file_pos,
++                                  cl->buf->file_last);
++
++                    ngx_debug_point();
++
++                    return NGX_CHAIN_ERROR;
++                }
++
+                 size = cl->buf->last - cl->buf->pos;
+ 
+                 if (send + size > limit) {
+diff --git src/os/unix/ngx_udp_sendmsg_chain.c src/os/unix/ngx_udp_sendmsg_chain.c
+--- src/os/unix/ngx_udp_sendmsg_chain.c
++++ src/os/unix/ngx_udp_sendmsg_chain.c
+@@ -159,6 +159,25 @@ ngx_udp_output_chain_to_iovec(ngx_iovec_t *vec, ngx_chain_t *in, ngx_log_t *log)
+             return NGX_CHAIN_ERROR;
+         }
+ 
++        if (in->buf->last < in->buf->pos) {
++            ngx_log_error(NGX_LOG_ALERT, log, 0,
++                          "negative size buf in output chain "
++                          "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                          in->buf->temporary,
++                          in->buf->recycled,
++                          in->buf->in_file,
++                          in->buf->start,
++                          in->buf->pos,
++                          in->buf->last,
++                          in->buf->file,
++                          in->buf->file_pos,
++                          in->buf->file_last);
++
++            ngx_debug_point();
++
++            return NGX_CHAIN_ERROR;
++        }
++
+         size = in->buf->last - in->buf->pos;
+ 
+         if (prev == in->buf->pos) {
+diff --git src/os/unix/ngx_writev_chain.c src/os/unix/ngx_writev_chain.c
+--- src/os/unix/ngx_writev_chain.c
++++ src/os/unix/ngx_writev_chain.c
+@@ -147,6 +147,25 @@ ngx_output_chain_to_iovec(ngx_iovec_t *vec, ngx_chain_t *in, size_t limit,
+             return NGX_CHAIN_ERROR;
+         }
+ 
++        if (in->buf->last < in->buf->pos) {
++            ngx_log_error(NGX_LOG_ALERT, log, 0,
++                          "negative size buf in output chain "
++                          "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                          in->buf->temporary,
++                          in->buf->recycled,
++                          in->buf->in_file,
++                          in->buf->start,
++                          in->buf->pos,
++                          in->buf->last,
++                          in->buf->file,
++                          in->buf->file_pos,
++                          in->buf->file_last);
++
++            ngx_debug_point();
++
++            return NGX_CHAIN_ERROR;
++        }
++
+         size = in->buf->last - in->buf->pos;
+ 
+         if (size > limit - total) {
+diff --git src/os/win32/ngx_wsasend_chain.c src/os/win32/ngx_wsasend_chain.c
+--- src/os/win32/ngx_wsasend_chain.c
++++ src/os/win32/ngx_wsasend_chain.c
+@@ -65,6 +65,44 @@ ngx_wsasend_chain(ngx_connection_t *c, ngx_chain_t *in, off_t limit)
+                 continue;
+             }
+ 
++            if (!ngx_buf_in_memory(cl->buf)) {
++                ngx_log_error(NGX_LOG_ALERT, c->log, 0,
++                              "bad buf in output chain "
++                              "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                              cl->buf->temporary,
++                              cl->buf->recycled,
++                              cl->buf->in_file,
++                              cl->buf->start,
++                              cl->buf->pos,
++                              cl->buf->last,
++                              cl->buf->file,
++                              cl->buf->file_pos,
++                              cl->buf->file_last);
++
++                ngx_debug_point();
++
++                return NGX_CHAIN_ERROR;
++            }
++
++            if (cl->buf->last < cl->buf->pos) {
++                ngx_log_error(NGX_LOG_ALERT, c->log, 0,
++                              "negative size buf in output chain "
++                              "t:%d r:%d f:%d %p %p-%p %p %O-%O",
++                              cl->buf->temporary,
++                              cl->buf->recycled,
++                              cl->buf->in_file,
++                              cl->buf->start,
++                              cl->buf->pos,
++                              cl->buf->last,
++                              cl->buf->file,
++                              cl->buf->file_pos,
++                              cl->buf->file_last);
++
++                ngx_debug_point();
++
++                return NGX_CHAIN_ERROR;
++            }
++
+             size = cl->buf->last - cl->buf->pos;
+ 
+             if (send + size > limit) {
+diff --git src/stream/ngx_stream_proxy_module.c src/stream/ngx_stream_proxy_module.c
+--- src/stream/ngx_stream_proxy_module.c
++++ src/stream/ngx_stream_proxy_module.c
+@@ -1518,7 +1518,8 @@ ngx_stream_proxy_ssl_name(ngx_stream_session_t *s)
+         return NGX_ERROR;
+     }
+ 
+-    (void) ngx_cpystrn(p, name.data, name.len + 1);
++    ngx_memcpy(p, name.data, name.len);
++    p[name.len] = '\0';
+ 
+     name.data = p;
+ 

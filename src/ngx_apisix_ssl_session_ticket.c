@@ -12,7 +12,7 @@
  * still runs before its return for a context without a shared session cache,
  * and run the takeover tests of both subsystems.
  */
-#if (nginx_version != 1031009)
+#if (nginx_version != 1031009 && nginx_version != 1031011)
 #error "the apisix session ticket takeover is not verified for this nginx"
 #endif
 

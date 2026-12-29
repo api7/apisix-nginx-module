@@ -1,0 +1,1111 @@
+diff --git src/ngx_http_lua_balancer.c src/ngx_http_lua_balancer.c
+index 2a816c6..1135fe2 100644
+--- src/ngx_http_lua_balancer.c
++++ src/ngx_http_lua_balancer.c
+@@ -45,11 +45,42 @@ typedef struct {
+ } ngx_http_lua_balancer_ka_item_t; /*balancer keepalive item*/
+ 
+ 
++typedef struct {
++    ngx_uint_t                               size;
++    ngx_uint_t                               connections;
++
++    /* the full pool name is the pool identity; a 32-bit digest such as
++     * crc32 must not be used here: colliding names would silently share
++     * connections across unrelated upstream pools */
++    ngx_str_t                                cpool_name;
++
++    lua_State                               *lua_vm;
++
++    ngx_queue_t                              cache;
++    ngx_queue_t                              free;
++} ngx_http_lua_balancer_keepalive_pool_t;
++
++
++typedef struct {
++    ngx_queue_t                              queue;
++    ngx_connection_t                        *connection;
++
++    ngx_http_lua_balancer_keepalive_pool_t  *cpool;
++} ngx_http_lua_balancer_keepalive_item_t;
++
++
+ struct ngx_http_lua_balancer_peer_data_s {
++    ngx_uint_t                          cpool_size;
+     ngx_uint_t                          keepalive_requests;
+     ngx_msec_t                          keepalive_timeout;
+-    /* max idle connections cached per pool, 0 means no per-pool limit */
+-    ngx_uint_t                          keepalive_pool_size;
++
++    ngx_uint_t                          more_tries;
++    ngx_uint_t                          total_tries;
++
++    int                                 last_peer_state;
++
++    ngx_str_t                           cpool_name;
++    unsigned                            cpool_set:1;
+ 
+     void                               *data;
+ 
+@@ -61,20 +92,21 @@ struct ngx_http_lua_balancer_peer_data_s {
+     ngx_event_save_peer_session_pt      original_save_session;
+ #endif
+ 
+-    ngx_http_lua_srv_conf_t            *conf;
+-    ngx_http_request_t                 *request;
++    ngx_http_request_t                     *request;
++    ngx_http_lua_srv_conf_t                *conf;
++    ngx_http_lua_balancer_keepalive_pool_t *cpool;
+ 
+-    ngx_uint_t                          more_tries;
+-    ngx_uint_t                          total_tries;
+ 
+-    struct sockaddr                    *sockaddr;
+-    socklen_t                           socklen;
++    ngx_str_t                           host;
++
+     ngx_addr_t                         *local;
+ 
+-    ngx_str_t                           host;
+     ngx_str_t                          *addr_text;
+ 
+-    int                                 last_peer_state;
++    struct sockaddr                        *sockaddr;
++    socklen_t                               socklen;
++
++
+ 
+ #if !(HAVE_NGX_UPSTREAM_TIMEOUT_FIELDS)
+     unsigned                            cloned_upstream_conf:1;
+@@ -89,10 +121,8 @@ static ngx_int_t ngx_http_lua_balancer_set_session(ngx_peer_connection_t *pc,
+     void *data);
+ static void ngx_http_lua_balancer_save_session(ngx_peer_connection_t *pc,
+     void *data);
+-static ngx_int_t
+-ngx_http_lua_upstream_get_ssl_name(ngx_http_request_t *r,
+-    ngx_http_upstream_t *u);
+ #endif
++
+ static ngx_int_t ngx_http_lua_balancer_init(ngx_conf_t *cf,
+     ngx_http_upstream_srv_conf_t *us);
+ static ngx_int_t ngx_http_lua_balancer_init_peer(ngx_http_request_t *r,
+@@ -103,28 +133,35 @@ static ngx_int_t ngx_http_lua_balancer_by_chunk(lua_State *L,
+     ngx_http_request_t *r);
+ static void ngx_http_lua_balancer_free_peer(ngx_peer_connection_t *pc,
+     void *data, ngx_uint_t state);
++static ngx_int_t ngx_http_lua_balancer_create_keepalive_pool(lua_State *L,
++    ngx_log_t *log, ngx_str_t *cpool_name, ngx_uint_t cpool_size,
++    ngx_http_lua_balancer_keepalive_pool_t **cpool);
++static void ngx_http_lua_balancer_get_keepalive_pool(lua_State *L,
++    ngx_str_t *cpool_name, ngx_http_lua_balancer_keepalive_pool_t **cpool);
++static ngx_int_t ngx_http_lua_balancer_build_default_pool_name(
++    ngx_http_request_t *r, ngx_http_upstream_t *u, ngx_peer_connection_t *pc,
++    ngx_http_lua_balancer_peer_data_t *bp);
++#if (NGX_HTTP_SSL)
++static ngx_int_t ngx_http_lua_upstream_get_ssl_name(ngx_http_request_t *r,
++    ngx_http_upstream_t *u);
++#endif
++static void ngx_http_lua_balancer_free_keepalive_pool(ngx_log_t *log,
++    ngx_http_lua_balancer_keepalive_pool_t *cpool);
+ static void ngx_http_lua_balancer_notify_peer(ngx_peer_connection_t *pc,
+     void *data, ngx_uint_t type);
+ static void ngx_http_lua_balancer_close(ngx_connection_t *c);
+ static void ngx_http_lua_balancer_dummy_handler(ngx_event_t *ev);
+ static void ngx_http_lua_balancer_close_handler(ngx_event_t *ev);
+-static ngx_connection_t *ngx_http_lua_balancer_get_cached_item(
+-    ngx_http_lua_srv_conf_t *lscf, ngx_peer_connection_t *pc, ngx_str_t *name);
+-static ngx_uint_t ngx_http_lua_balancer_calc_hash(ngx_str_t *name,
+-    struct sockaddr *sockaddr, socklen_t socklen, ngx_addr_t *local);
+-static ngx_int_t ngx_http_lua_balancer_item_match(
+-    ngx_http_lua_balancer_ka_item_t *item, ngx_uint_t hash, ngx_str_t *name,
+-    struct sockaddr *sockaddr, socklen_t socklen, ngx_addr_t *local);
+-static ngx_http_lua_balancer_ka_pool_t *ngx_http_lua_balancer_find_pool(
+-    ngx_http_lua_srv_conf_t *lscf, ngx_uint_t hash, ngx_str_t *name,
+-    struct sockaddr *sockaddr, socklen_t socklen, ngx_addr_t *local);
+-static void ngx_http_lua_balancer_attach_item(ngx_http_lua_srv_conf_t *lscf,
+-    ngx_http_lua_balancer_ka_item_t *item, ngx_str_t *name,
+-    struct sockaddr *sockaddr, socklen_t socklen, ngx_addr_t *local);
+-static void ngx_http_lua_balancer_detach_item(
+-    ngx_http_lua_balancer_ka_item_t *item);
+ 
+ 
++#define ngx_http_lua_balancer_keepalive_is_enabled(bp)                       \
++    ((bp)->keepalive)
++
++#define ngx_http_lua_balancer_peer_set(bp)                                   \
++    ((bp)->sockaddr && (bp)->socklen)
++
++
++static char              ngx_http_lua_balancer_keepalive_pools_table_key;
+ static struct sockaddr  *ngx_http_lua_balancer_default_server_sockaddr;
+ 
+ 
+@@ -208,7 +245,7 @@ ngx_http_lua_balancer_by_lua(ngx_conf_t *cf, ngx_command_t *cmd,
+ 
+     dd("enter");
+ 
+-    /*  must specify a content handler */
++    /* content handler setup */
+     if (cmd->post == NULL) {
+         return NGX_CONF_ERROR;
+     }
+@@ -273,6 +310,7 @@ ngx_http_lua_balancer_by_lua(ngx_conf_t *cf, ngx_command_t *cmd,
+         ngx_memzero(us, sizeof(ngx_http_upstream_server_t));
+         ngx_memzero(&url, sizeof(ngx_url_t));
+ 
++        /* just an invalid address as a placeholder */
+         ngx_str_set(&url.url, "0.0.0.1");
+         url.default_port = 80;
+ 
+@@ -288,8 +326,6 @@ ngx_http_lua_balancer_by_lua(ngx_conf_t *cf, ngx_command_t *cmd,
+     }
+ 
+     if (uscf->peer.init_upstream) {
+-        ngx_conf_log_error(NGX_LOG_WARN, cf, 0,
+-                           "load balancing method redefined");
+ 
+         lscf->balancer.original_init_upstream = uscf->peer.init_upstream;
+ 
+@@ -313,17 +349,10 @@ ngx_http_lua_balancer_by_lua(ngx_conf_t *cf, ngx_command_t *cmd,
+ static ngx_int_t
+ ngx_http_lua_balancer_init(ngx_conf_t *cf, ngx_http_upstream_srv_conf_t *us)
+ {
+-    ngx_uint_t                            i;
+-    ngx_uint_t                            bucket_cnt;
+-    ngx_queue_t                          *buckets;
+     ngx_http_lua_srv_conf_t              *lscf;
+-    ngx_http_lua_balancer_ka_item_t      *cached;
+-    ngx_http_lua_balancer_ka_pool_t      *pools;
+ 
+     lscf = ngx_http_conf_upstream_srv_conf(us, ngx_http_lua_module);
+ 
+-    ngx_conf_init_uint_value(lscf->balancer.max_cached, 32);
+-
+     if (lscf->balancer.original_init_upstream(cf, us) != NGX_OK) {
+         return NGX_ERROR;
+     }
+@@ -332,56 +361,6 @@ ngx_http_lua_balancer_init(ngx_conf_t *cf, ngx_http_upstream_srv_conf_t *us)
+ 
+     us->peer.init = ngx_http_lua_balancer_init_peer;
+ 
+-    /* allocate cache items and add to free queue */
+-
+-    cached = ngx_pcalloc(cf->pool,
+-                         sizeof(ngx_http_lua_balancer_ka_item_t)
+-                         * lscf->balancer.max_cached);
+-    if (cached == NULL) {
+-        return NGX_ERROR;
+-    }
+-
+-    ngx_queue_init(&lscf->balancer.cache);
+-    ngx_queue_init(&lscf->balancer.free);
+-
+-    for (i = 0; i < lscf->balancer.max_cached; i++) {
+-        ngx_queue_insert_head(&lscf->balancer.free, &cached[i].queue);
+-        cached[i].lscf = lscf;
+-    }
+-
+-    /*
+-     * a pool exists only while it holds idle connections, so there can
+-     * never be more pools than cache items
+-     */
+-
+-    pools = ngx_pcalloc(cf->pool,
+-                        sizeof(ngx_http_lua_balancer_ka_pool_t)
+-                        * lscf->balancer.max_cached);
+-    if (pools == NULL) {
+-        return NGX_ERROR;
+-    }
+-
+-    ngx_queue_init(&lscf->balancer.free_pools);
+-
+-    for (i = 0; i < lscf->balancer.max_cached; i++) {
+-        ngx_queue_insert_head(&lscf->balancer.free_pools, &pools[i].hnode);
+-    }
+-
+-    bucket_cnt = lscf->balancer.max_cached / 2;
+-    bucket_cnt = bucket_cnt > 0 ? bucket_cnt : 1;
+-    buckets = ngx_pcalloc(cf->pool, sizeof(ngx_queue_t) * bucket_cnt);
+-
+-    if (buckets == NULL) {
+-        return NGX_ERROR;
+-    }
+-
+-    for (i = 0; i < bucket_cnt; i++) {
+-        ngx_queue_init(&buckets[i]);
+-    }
+-
+-    lscf->balancer.buckets = buckets;
+-    lscf->balancer.bucket_cnt = bucket_cnt;
+-
+     return NGX_OK;
+ }
+ 
+@@ -433,22 +412,20 @@ ngx_http_lua_balancer_get_peer(ngx_peer_connection_t *pc, void *data)
+     void                               *pdata;
+     lua_State                          *L;
+     ngx_int_t                           rc;
++    ngx_queue_t                        *q;
+     ngx_connection_t                   *c;
+     ngx_http_request_t                 *r;
+-#if (NGX_HTTP_SSL)
+     ngx_http_upstream_t                *u;
+-#endif
+     ngx_http_lua_ctx_t                 *ctx;
+     ngx_http_lua_srv_conf_t            *lscf;
++    ngx_http_lua_balancer_keepalive_item_t *item;
+     ngx_http_lua_balancer_peer_data_t  *bp = data;
+ 
+     ngx_log_debug1(NGX_LOG_DEBUG_HTTP, pc->log, 0,
+                    "lua balancer: get peer, tries: %ui", pc->tries);
+ 
+     r = bp->request;
+-#if (NGX_HTTP_SSL)
+     u = r->upstream;
+-#endif
+     lscf = bp->conf;
+ 
+     ngx_http_lua_assert(lscf->balancer.handler && r);
+@@ -471,12 +448,16 @@ ngx_http_lua_balancer_get_peer(ngx_peer_connection_t *pc, void *data)
+ 
+     ctx->context = NGX_HTTP_LUA_CONTEXT_BALANCER;
+ 
++    bp->cpool = NULL;
+     bp->sockaddr = NULL;
+     bp->socklen = 0;
+     bp->more_tries = 0;
++    ngx_str_null(&bp->cpool_name);
++    bp->cpool_set = 0;
++    bp->cpool_size = 0;
++    ngx_str_null(&bp->host);
+     bp->keepalive_requests = 0;
+     bp->keepalive_timeout = 0;
+-    bp->keepalive_pool_size = 0;
+     bp->keepalive = 0;
+     bp->total_tries++;
+ 
+@@ -512,10 +493,10 @@ ngx_http_lua_balancer_get_peer(ngx_peer_connection_t *pc, void *data)
+         pc->local = bp->local;
+     }
+ 
+-    if (bp->sockaddr && bp->socklen) {
++    if (ngx_http_lua_balancer_peer_set(bp)) {
+         pc->sockaddr = bp->sockaddr;
+         pc->socklen = bp->socklen;
+-        pc->name = bp->addr_text;
++        pc->name = bp->host.len ? &bp->host : bp->addr_text;
+         pc->cached = 0;
+         pc->connection = NULL;
+ 
+@@ -523,27 +504,68 @@ ngx_http_lua_balancer_get_peer(ngx_peer_connection_t *pc, void *data)
+             r->upstream->peer.tries += bp->more_tries;
+         }
+ 
+-        if (bp->keepalive) {
+-#if (NGX_HTTP_SSL)
+-            if (bp->host.len == 0 && u->ssl) {
+-                ngx_http_lua_upstream_get_ssl_name(r, u);
+-                bp->host = u->ssl_name;
++        if (ngx_http_lua_balancer_keepalive_is_enabled(bp)) {
++            if (!bp->cpool_set
++                && ngx_http_lua_balancer_build_default_pool_name(r, u, pc, bp)
++                   != NGX_OK)
++            {
++                bp->keepalive = 0;
++                return NGX_ERROR;
+             }
+-#endif
+ 
+-            c = ngx_http_lua_balancer_get_cached_item(lscf, pc, &bp->host);
++            ngx_http_lua_balancer_get_keepalive_pool(L, &bp->cpool_name,
++                                                     &bp->cpool);
++
++            if (bp->cpool == NULL
++                && ngx_http_lua_balancer_create_keepalive_pool(L, pc->log,
++                                                               &bp->cpool_name,
++                                                               bp->cpool_size,
++                                                               &bp->cpool)
++                   != NGX_OK)
++            {
++                bp->keepalive = 0;
++                return NGX_ERROR;
++            }
++
++            ngx_http_lua_assert(bp->cpool);
++
++            if (!ngx_queue_empty(&bp->cpool->cache)) {
++                q = ngx_queue_head(&bp->cpool->cache);
++
++                item = ngx_queue_data(q, ngx_http_lua_balancer_keepalive_item_t,
++                                      queue);
++                c = item->connection;
++
++                ngx_queue_remove(q);
++                ngx_queue_insert_head(&bp->cpool->free, q);
++
++                c->idle = 0;
++                c->sent = 0;
++                c->log = pc->log;
++                c->read->log = pc->log;
++                c->write->log = pc->log;
++                c->pool->log = pc->log;
++
++                if (c->read->timer_set) {
++                    ngx_del_timer(c->read);
++                }
++
++                pc->cached = 1;
++                pc->connection = c;
+ 
+-            if (c) {
+                 ngx_log_debug3(NGX_LOG_DEBUG_HTTP, pc->log, 0,
+-                               "lua balancer: keepalive reusing connection %p,"
+-                               " host: %V, name: %V",
+-                               c, bp->addr_text, &bp->host);
++                               "lua balancer: keepalive reusing connection %p, "
++                               "requests: %ui, cpool: %p",
++                               c, c->requests, bp->cpool);
++
+                 return NGX_DONE;
+             }
+ 
+-            ngx_log_debug2(NGX_LOG_DEBUG_HTTP, pc->log, 0,
++            bp->cpool->connections++;
++
++            ngx_log_debug1(NGX_LOG_DEBUG_HTTP, pc->log, 0,
+                            "lua balancer: keepalive no free connection, "
+-                           "host: %V, name: %v",  bp->addr_text, &bp->host);
++                           "cpool: %p", bp->cpool);
+         }
+ 
+         return NGX_OK;
+@@ -624,15 +646,12 @@ static void
+ ngx_http_lua_balancer_free_peer(ngx_peer_connection_t *pc, void *data,
+     ngx_uint_t state)
+ {
+-    ngx_uint_t                                  hash;
+-    ngx_str_t                                  *host;
+     ngx_queue_t                                *q;
+     ngx_connection_t                           *c;
+     ngx_http_upstream_t                        *u;
+-    ngx_http_lua_balancer_ka_item_t            *item;
+-    ngx_http_lua_balancer_ka_pool_t            *pool;
++    ngx_http_lua_balancer_keepalive_item_t     *item;
+     ngx_http_lua_balancer_peer_data_t          *bp = data;
+-    ngx_http_lua_srv_conf_t                    *lscf = bp->conf;
++    ngx_http_lua_balancer_keepalive_pool_t     *cpool;
+ 
+     ngx_log_debug1(NGX_LOG_DEBUG_HTTP, pc->log, 0,
+                    "lua balancer: free peer, tries: %ui", pc->tries);
+@@ -640,14 +659,16 @@ ngx_http_lua_balancer_free_peer(ngx_peer_connection_t *pc, void *data,
+     u = bp->request->upstream;
+     c = pc->connection;
+ 
+-    if (bp->sockaddr && bp->socklen) {
++    if (ngx_http_lua_balancer_peer_set(bp)) {
+         bp->last_peer_state = (int) state;
+ 
+         if (pc->tries) {
+             pc->tries--;
+         }
+ 
+-        if (bp->keepalive) {
++        if (ngx_http_lua_balancer_keepalive_is_enabled(bp)) {
++            cpool = bp->cpool;
++
+             if (state & NGX_PEER_FAILED
+                 || c == NULL
+                 || c->read->eof
+@@ -681,73 +702,41 @@ ngx_http_lua_balancer_free_peer(ngx_peer_connection_t *pc, void *data,
+                 goto invalid;
+             }
+ 
+-            host = &bp->host;
+-            hash = ngx_http_lua_balancer_calc_hash(host,
+-                                                   bp->sockaddr, bp->socklen,
+-                                                   pc->local);
+-
+-            pool = NULL;
+-
+-            if (bp->keepalive_pool_size) {
+-                pool = ngx_http_lua_balancer_find_pool(lscf, hash, host,
+-                                                       bp->sockaddr,
+-                                                       bp->socklen,
+-                                                       pc->local);
+-            }
+-
+-            if (pool != NULL && pool->count >= bp->keepalive_pool_size) {
+-                /*
+-                 * the pool already holds pool_size idle connections: evict
+-                 * its least recently used one instead of pushing out the
+-                 * idle connections of other pools
+-                 */
+-
+-                item = ngx_queue_data(ngx_queue_last(&pool->items),
+-                                      ngx_http_lua_balancer_ka_item_t, pnode);
+-
+-                ngx_log_debug4(NGX_LOG_DEBUG_HTTP, pc->log, 0,
+-                               "lua balancer: keepalive pool full, "
+-                               "evicting connection %p, pool size: %ui, "
+-                               "host: %V, name: %V",
+-                               item->connection, bp->keepalive_pool_size,
+-                               bp->addr_text, host);
+-
+-                q = &item->queue;
++            if (ngx_queue_empty(&cpool->free)) {
++                q = ngx_queue_last(&cpool->cache);
+                 ngx_queue_remove(q);
+-                ngx_http_lua_balancer_detach_item(item);
+ 
+-                ngx_http_lua_balancer_close(item->connection);
+-
+-            } else if (ngx_queue_empty(&lscf->balancer.free)) {
+-                q = ngx_queue_last(&lscf->balancer.cache);
+-
+-                item = ngx_queue_data(q, ngx_http_lua_balancer_ka_item_t,
++                item = ngx_queue_data(q, ngx_http_lua_balancer_keepalive_item_t,
+                                       queue);
+-                ngx_queue_remove(q);
+-                ngx_http_lua_balancer_detach_item(item);
+ 
+                 ngx_http_lua_balancer_close(item->connection);
+ 
+             } else {
+-                q = ngx_queue_head(&lscf->balancer.free);
++                q = ngx_queue_head(&cpool->free);
+                 ngx_queue_remove(q);
+ 
+-                item = ngx_queue_data(q, ngx_http_lua_balancer_ka_item_t,
++                item = ngx_queue_data(q, ngx_http_lua_balancer_keepalive_item_t,
+                                       queue);
+             }
+ 
+             ngx_log_debug3(NGX_LOG_DEBUG_HTTP, pc->log, 0,
+                            "lua balancer: keepalive saving connection %p, "
+-                           "host: %V, name: %V",
+-                           c, bp->addr_text, host);
++                           "cpool: %p, connections: %ui",
++                           c, cpool, cpool->connections);
++
++            ngx_queue_insert_head(&cpool->cache, q);
+ 
+-            ngx_queue_insert_head(&lscf->balancer.cache, q);
+-            item->hash = hash;
+             item->connection = c;
++
+             pc->connection = NULL;
+ 
+-            c->read->delayed = 0;
+-            ngx_add_timer(c->read, bp->keepalive_timeout);
++            if (bp->keepalive_timeout) {
++                c->read->delayed = 0;
++                ngx_add_timer(c->read, bp->keepalive_timeout);
++
++            } else if (c->read->timer_set) {
++                ngx_del_timer(c->read);
++            }
+ 
+             if (c->write->timer_set) {
+                 ngx_del_timer(c->write);
+@@ -763,61 +752,160 @@ ngx_http_lua_balancer_free_peer(ngx_peer_connection_t *pc, void *data,
+             c->write->log = ngx_cycle->log;
+             c->pool->log = ngx_cycle->log;
+ 
+-            item->socklen = pc->socklen;
+-            ngx_memcpy(&item->sockaddr, pc->sockaddr, pc->socklen);
+-            if (pc->local) {
+-                ngx_memcpy(&item->local_sockaddr,
+-                           pc->local->sockaddr, pc->local->socklen);
+-
+-            } else {
+-                ngx_memzero(&item->local_sockaddr,
+-                            sizeof(item->local_sockaddr));
++            if (c->read->ready) {
++                ngx_http_lua_balancer_close_handler(c->read);
+             }
+ 
+-            if (host->data && host->len) {
+-                if (host->len <= sizeof(item->host_data)) {
+-                    ngx_memcpy(item->host_data, host->data, host->len);
+-                    item->host.data = item->host_data;
+-                    item->host.len = host->len;
++            return;
+ 
+-                } else {
+-                    item->host.data = ngx_pstrdup(c->pool, host);
+-                    if (item->host.data == NULL) {
+-                        ngx_http_lua_balancer_close(c);
++invalid:
+ 
+-                        ngx_queue_remove(&item->queue);
+-                        ngx_queue_insert_head(&item->lscf->balancer.free,
+-                                              &item->queue);
+-                        return;
+-                    }
++            cpool->connections--;
+ 
+-                    item->host.len = host->len;
+-                }
++            ngx_log_debug3(NGX_LOG_DEBUG_HTTP, pc->log, 0,
++                           "lua balancer: keepalive not saving connection %p, "
++                           "cpool: %p, connections: %ui",
++                           c, cpool, cpool->connections);
+ 
+-            } else {
+-                ngx_str_null(&item->host);
++            if (cpool->connections == 0) {
++                ngx_http_lua_balancer_free_keepalive_pool(pc->log, cpool);
+             }
++        }
+ 
+-            ngx_http_lua_balancer_attach_item(lscf, item, host, bp->sockaddr,
+-                                              bp->socklen, pc->local);
++        return;
++    }
+ 
+-            if (c->read->ready) {
+-                ngx_http_lua_balancer_close_handler(c->read);
+-            }
++    bp->original_free_peer(pc, bp->data, state);
++}
+ 
+-            return;
+ 
+-invalid:
++static ngx_int_t
++ngx_http_lua_balancer_create_keepalive_pool(lua_State *L, ngx_log_t *log,
++    ngx_str_t *cpool_name, ngx_uint_t cpool_size,
++    ngx_http_lua_balancer_keepalive_pool_t **cpool)
++{
++    size_t                                       size;
++    ngx_uint_t                                   i;
++    ngx_http_lua_balancer_keepalive_pool_t      *upool;
++    ngx_http_lua_balancer_keepalive_item_t      *items;
+ 
+-            ngx_log_debug1(NGX_LOG_DEBUG_HTTP, pc->log, 0,
+-                           "lua balancer: keepalive not saving connection %p",
+-                           c);
+-        }
++    /* get upstream connection pools table */
++    lua_pushlightuserdata(L, ngx_http_lua_lightudata_mask(
++                          balancer_keepalive_pools_table_key));
++    lua_rawget(L, LUA_REGISTRYINDEX); /* pools? */
++
++    ngx_http_lua_assert(lua_istable(L, -1));
++
++    size = sizeof(ngx_http_lua_balancer_keepalive_pool_t)
++           + sizeof(ngx_http_lua_balancer_keepalive_item_t) * cpool_size
++           + cpool_name->len;
++
++    lua_pushlstring(L, (const char *) cpool_name->data, cpool_name->len);
++    /* pools name */
++
++    upool = lua_newuserdata(L, size); /* pools name upool */
++    if (upool == NULL) {
++        return NGX_ERROR;
++    }
++
++    ngx_log_debug2(NGX_LOG_DEBUG_HTTP, log, 0,
++                   "lua balancer: keepalive create pool, name: %V, "
++                   "size: %ui", cpool_name, cpool_size);
++
++    upool->lua_vm = L;
++    upool->size = cpool_size;
++    upool->connections = 0;
++
++    items = (ngx_http_lua_balancer_keepalive_item_t *) (&upool->free + 1);
++
++    /* store a copy of the pool name in the same userdata allocation so
++     * that the pool can be removed from the registry table on free */
++    upool->cpool_name.data = (u_char *) (items + cpool_size);
++    upool->cpool_name.len = cpool_name->len;
++    ngx_memcpy(upool->cpool_name.data, cpool_name->data, cpool_name->len);
++
++    ngx_queue_init(&upool->cache);
++    ngx_queue_init(&upool->free);
++
++    lua_rawset(L, -3); /* pools */
++    lua_pop(L, 1); /* orig stack */
++
++    for (i = 0; i < cpool_size; i++) {
++        ngx_queue_insert_head(&upool->free, &items[i].queue);
++        items[i].cpool = upool;
++    }
++
++    *cpool = upool;
++
++    return NGX_OK;
++}
++
++
++static void
++ngx_http_lua_balancer_get_keepalive_pool(lua_State *L, ngx_str_t *cpool_name,
++    ngx_http_lua_balancer_keepalive_pool_t **cpool)
++{
++    ngx_http_lua_balancer_keepalive_pool_t      *upool;
++
++    /* get upstream connection pools table */
++    lua_pushlightuserdata(L, ngx_http_lua_lightudata_mask(
++                          balancer_keepalive_pools_table_key));
++    lua_rawget(L, LUA_REGISTRYINDEX); /* pools? */
++
++    if (lua_isnil(L, -1)) {
++        lua_pop(L, 1); /* orig stack */
++
++        /* create upstream connection pools table */
++        lua_createtable(L, 0, 0); /* pools */
++        lua_pushlightuserdata(L, ngx_http_lua_lightudata_mask(
++                              balancer_keepalive_pools_table_key));
++        lua_pushvalue(L, -2); /* pools pools_table_key pools */
++        lua_rawset(L, LUA_REGISTRYINDEX); /* pools */
++    }
++
++    ngx_http_lua_assert(lua_istable(L, -1));
++
++    lua_pushlstring(L, (const char *) cpool_name->data, cpool_name->len);
++    /* pools name */
++    lua_rawget(L, -2); /* pools upool? */
++    upool = lua_touserdata(L, -1);
++    lua_pop(L, 2); /* orig stack */
+ 
++    *cpool = upool;
++}
++
++
++static void
++ngx_http_lua_balancer_free_keepalive_pool(ngx_log_t *log,
++    ngx_http_lua_balancer_keepalive_pool_t *cpool)
++{
++    lua_State                             *L;
++
++    ngx_log_debug2(NGX_LOG_DEBUG_HTTP, log, 0,
++                   "lua balancer: keepalive free pool %p, name: %V",
++                   cpool, &cpool->cpool_name);
++
++    ngx_http_lua_assert(cpool->connections == 0);
++
++    L = cpool->lua_vm;
++
++    /* get upstream connection pools table */
++    lua_pushlightuserdata(L, ngx_http_lua_lightudata_mask(
++                          balancer_keepalive_pools_table_key));
++    lua_rawget(L, LUA_REGISTRYINDEX); /* pools? */
++
++    if (lua_isnil(L, -1)) {
++        lua_pop(L, 1); /* orig stack */
+         return;
+     }
+ 
+-    bp->original_free_peer(pc, bp->data, state);
++    ngx_http_lua_assert(lua_istable(L, -1));
++
++    lua_pushlstring(L, (const char *) cpool->cpool_name.data,
++                    cpool->cpool_name.len); /* pools name */
++    lua_pushnil(L); /* pools name nil */
++    lua_rawset(L, -3); /* pools */
++    lua_pop(L, 1); /* orig stack */
+ }
+ 
+ 
+@@ -836,6 +924,10 @@ ngx_http_lua_balancer_notify_peer(ngx_peer_connection_t *pc, void *data,
+ static void
+ ngx_http_lua_balancer_close(ngx_connection_t *c)
+ {
++    ngx_http_lua_balancer_keepalive_item_t     *item;
++
++    item = c->data;
++
+ #if (NGX_HTTP_SSL)
+     if (c->ssl) {
+         c->ssl->no_wait_shutdown = 1;
+@@ -843,9 +935,6 @@ ngx_http_lua_balancer_close(ngx_connection_t *c)
+ 
+         if (ngx_ssl_shutdown(c) == NGX_AGAIN) {
+             c->ssl->handler = ngx_http_lua_balancer_close;
+-            ngx_log_debug1(NGX_LOG_DEBUG_HTTP, c->log, 0,
+-                           "lua balancer: keepalive shutdown "
+-                           "connection %p failed", c);
+             return;
+         }
+     }
+@@ -854,8 +943,12 @@ ngx_http_lua_balancer_close(ngx_connection_t *c)
+     ngx_destroy_pool(c->pool);
+     ngx_close_connection(c);
+ 
+-    ngx_log_debug1(NGX_LOG_DEBUG_HTTP, c->log, 0,
+-                   "lua balancer: keepalive closing connection %p", c);
++    item->cpool->connections--;
++
++    ngx_log_debug3(NGX_LOG_DEBUG_HTTP, c->log, 0,
++                   "lua balancer: keepalive closing connection %p, cpool: %p, "
++                   "connections: %ui",
++                   c, item->cpool, item->cpool->connections);
+ }
+ 
+ 
+@@ -870,7 +963,7 @@ ngx_http_lua_balancer_dummy_handler(ngx_event_t *ev)
+ static void
+ ngx_http_lua_balancer_close_handler(ngx_event_t *ev)
+ {
+-    ngx_http_lua_balancer_ka_item_t     *item;
++    ngx_http_lua_balancer_keepalive_item_t     *item;
+ 
+     int                n;
+     char               buf[1];
+@@ -901,8 +994,10 @@ close:
+     ngx_http_lua_balancer_close(c);
+ 
+     ngx_queue_remove(&item->queue);
+-    ngx_http_lua_balancer_detach_item(item);
+-    ngx_queue_insert_head(&item->lscf->balancer.free, &item->queue);
++    ngx_queue_insert_head(&item->cpool->free, &item->queue);
++    if (item->cpool->connections == 0) {
++        ngx_http_lua_balancer_free_keepalive_pool(ev->log, item->cpool);
++    }
+ }
+ 
+ 
+@@ -913,7 +1008,7 @@ ngx_http_lua_balancer_set_session(ngx_peer_connection_t *pc, void *data)
+ {
+     ngx_http_lua_balancer_peer_data_t  *bp = data;
+ 
+-    if (bp->sockaddr && bp->socklen) {
++    if (ngx_http_lua_balancer_peer_set(bp)) {
+         /* TODO */
+         return NGX_OK;
+     }
+@@ -927,7 +1022,7 @@ ngx_http_lua_balancer_save_session(ngx_peer_connection_t *pc, void *data)
+ {
+     ngx_http_lua_balancer_peer_data_t  *bp = data;
+ 
+-    if (bp->sockaddr && bp->socklen) {
++    if (ngx_http_lua_balancer_peer_set(bp)) {
+         /* TODO */
+         return;
+     }
+@@ -942,7 +1037,8 @@ int
+ ngx_http_lua_ffi_balancer_set_current_peer(ngx_http_request_t *r,
+     const u_char *addr, size_t addr_len, int port,
+     const u_char *host, size_t host_len,
+-    char **err)
++    const u_char *cpool_name, size_t cpool_name_len,
++    unsigned int cpool_size, char **err)
+ {
+     ngx_url_t              url;
+     ngx_http_lua_ctx_t    *ctx;
+@@ -973,6 +1069,12 @@ ngx_http_lua_ffi_balancer_set_current_peer(ngx_http_request_t *r,
+         return NGX_ERROR;
+     }
+ 
++    /* an empty pool has no item to save a connection in */
++    if (cpool_size == 0) {
++        *err = "bad pool size";
++        return NGX_ERROR;
++    }
++
+     ngx_memzero(&url, sizeof(ngx_url_t));
+ 
+     url.url.data = ngx_palloc(r->pool, addr_len);
+@@ -1028,6 +1130,24 @@ ngx_http_lua_ffi_balancer_set_current_peer(ngx_http_request_t *r,
+         ngx_str_null(&bp->host);
+     }
+ 
++    if (cpool_name && cpool_name_len) {
++        bp->cpool_name.data = ngx_palloc(r->pool, cpool_name_len);
++        if (bp->cpool_name.data == NULL) {
++            *err = "no memory";
++            return NGX_ERROR;
++        }
++
++        ngx_memcpy(bp->cpool_name.data, cpool_name, cpool_name_len);
++        bp->cpool_name.len = cpool_name_len;
++        bp->cpool_set = 1;
++
++    } else {
++        ngx_str_null(&bp->cpool_name);
++        bp->cpool_set = 0;
++    }
++
++    bp->cpool_size = (ngx_uint_t) cpool_size;
++
+     return NGX_OK;
+ }
+ 
+@@ -1141,16 +1261,24 @@ ngx_http_lua_ffi_balancer_enable_keepalive(ngx_http_request_t *r,
+ 
+     bp = (ngx_http_lua_balancer_peer_data_t *) u->peer.data;
+ 
+-    if (!(bp->sockaddr && bp->socklen)) {
++    if (!ngx_http_lua_balancer_peer_set(bp)) {
+         *err = "no current peer set";
+         return NGX_ERROR;
+     }
+ 
++    /* when no explicit pool was given, the default pool identity is
++     * derived in ngx_http_lua_balancer_get_peer, where the local bind
++     * address and the TLS server name are finally known */
++
+     bp->keepalive_timeout = (ngx_msec_t) timeout;
+     bp->keepalive_requests = (ngx_uint_t) max_requests;
+-    bp->keepalive_pool_size = (ngx_uint_t) pool_size;
+     bp->keepalive = 1;
+ 
++    /* 0 keeps the pool size given to set_current_peer */
++    if (pool_size) {
++        bp->cpool_size = (ngx_uint_t) pool_size;
++    }
++
+     return NGX_OK;
+ }
+ 
+@@ -1522,174 +1650,76 @@ done:
+ #endif
+ 
+ 
+-static ngx_uint_t
+-ngx_http_lua_balancer_calc_hash(ngx_str_t *name,
+-    struct sockaddr *sockaddr, socklen_t socklen, ngx_addr_t *local)
+-{
+-    ngx_uint_t hash;
+-
+-    hash = ngx_hash_key_lc(name->data, name->len);
+-    hash ^= ngx_hash_key((u_char *) sockaddr, socklen);
+-    if (local != NULL) {
+-        hash ^= ngx_hash_key((u_char *) local->sockaddr, local->socklen);
+-    }
+-
+-    return hash;
+-}
+-
+-
+-static ngx_connection_t *
+-ngx_http_lua_balancer_get_cached_item(ngx_http_lua_srv_conf_t *lscf,
+-    ngx_peer_connection_t *pc, ngx_str_t *name)
+-{
+-    ngx_uint_t                         hash;
+-    ngx_connection_t                  *c;
+-    ngx_http_lua_balancer_ka_item_t   *item;
+-    ngx_http_lua_balancer_ka_pool_t   *pool;
+-
+-    hash = ngx_http_lua_balancer_calc_hash(name, pc->sockaddr, pc->socklen,
+-                                           pc->local);
+-
+-    pool = ngx_http_lua_balancer_find_pool(lscf, hash, name, pc->sockaddr,
+-                                           pc->socklen, pc->local);
+-    if (pool == NULL) {
+-        return NULL;
+-    }
+-
+-    item = ngx_queue_data(ngx_queue_head(&pool->items),
+-                          ngx_http_lua_balancer_ka_item_t, pnode);
+-
+-    c = item->connection;
+-    ngx_http_lua_balancer_detach_item(item);
+-    ngx_queue_remove(&item->queue);
+-    ngx_queue_insert_head(&lscf->balancer.free, &item->queue);
+-    c->idle = 0;
+-    c->sent = 0;
+-    c->log = pc->log;
+-    c->read->log = pc->log;
+-    c->write->log = pc->log;
+-    c->pool->log = pc->log;
+-
+-    if (c->read->timer_set) {
+-        ngx_del_timer(c->read);
+-    }
+-
+-    pc->cached = 1;
+-    pc->connection = c;
+-    return c;
+-}
+-
+-
+ static ngx_int_t
+-ngx_http_lua_balancer_item_match(ngx_http_lua_balancer_ka_item_t *item,
+-    ngx_uint_t hash, ngx_str_t *name, struct sockaddr *sockaddr,
+-    socklen_t socklen, ngx_addr_t *local)
+-{
+-    if (item->hash != hash) {
+-        return 0;
+-    }
+-
+-    return name->len == item->host.len
+-           && ngx_memn2cmp((u_char *) &item->sockaddr,
+-                           (u_char *) sockaddr,
+-                           item->socklen, socklen) == 0
+-           && ngx_strncasecmp(name->data,
+-                              item->host.data, name->len) == 0
+-           && (local == NULL
+-               || ngx_memn2cmp((u_char *) &item->local_sockaddr,
+-                               (u_char *) local->sockaddr,
+-                               socklen, local->socklen) == 0);
+-}
+-
+-
+-static ngx_http_lua_balancer_ka_pool_t *
+-ngx_http_lua_balancer_find_pool(ngx_http_lua_srv_conf_t *lscf,
+-    ngx_uint_t hash, ngx_str_t *name, struct sockaddr *sockaddr,
+-    socklen_t socklen, ngx_addr_t *local)
++ngx_http_lua_balancer_build_default_pool_name(ngx_http_request_t *r,
++    ngx_http_upstream_t *u, ngx_peer_connection_t *pc,
++    ngx_http_lua_balancer_peer_data_t *bp)
+ {
+-    ngx_queue_t                       *q;
+-    ngx_queue_t                       *head;
+-    ngx_http_lua_balancer_ka_item_t   *item;
+-    ngx_http_lua_balancer_ka_pool_t   *pool;
++    size_t      len;
++    u_char     *p;
++    unsigned    tls = 0;
++    ngx_str_t   ssl_name = ngx_null_string;
+ 
+-    head = &lscf->balancer.buckets[hash % lscf->balancer.bucket_cnt];
+-
+-    for (q = ngx_queue_head(head);
+-         q != ngx_queue_sentinel(head);
+-         q = ngx_queue_next(q))
+-    {
+-        pool = ngx_queue_data(q, ngx_http_lua_balancer_ka_pool_t, hnode);
++    /*
++     * the default pool identity must cover every property that is only
++     * applied when the connection is established: the remote address,
++     * the local bind address, the host given to set_current_peer and the
++     * TLS server name; otherwise an idle connection created with
++     * different properties could be reused
++     */
+ 
+-        if (pool->hash != hash) {
+-            continue;
++#if (NGX_HTTP_SSL)
++    if (u->ssl) {
++        tls = 1;
++
++        /*
++         * the name actually used for the TLS handshake is derived from
++         * the upstream ssl_name configuration at connect time, not from
++         * the set_current_peer host argument, so the identity must use
++         * the same derivation; the host argument stays a separate
++         * identity component below to preserve its documented
++         * pool-partitioning semantics
++         */
++        if (ngx_http_lua_upstream_get_ssl_name(r, u) != NGX_OK) {
++            return NGX_ERROR;
+         }
+ 
+-        /* a pool is never empty, all its items share the same key */
+-
+-        item = ngx_queue_data(ngx_queue_head(&pool->items),
+-                              ngx_http_lua_balancer_ka_item_t, pnode);
+-
+-        if (ngx_http_lua_balancer_item_match(item, hash, name, sockaddr,
+-                                             socklen, local))
+-        {
+-            return pool;
+-        }
++        ssl_name = u->ssl_name;
+     }
++#endif
+ 
+-    return NULL;
+-}
+-
+-
+-static void
+-ngx_http_lua_balancer_attach_item(ngx_http_lua_srv_conf_t *lscf,
+-    ngx_http_lua_balancer_ka_item_t *item, ngx_str_t *name,
+-    struct sockaddr *sockaddr, socklen_t socklen, ngx_addr_t *local)
+-{
+-    ngx_queue_t                       *q;
+-    ngx_queue_t                       *head;
+-    ngx_http_lua_balancer_ka_pool_t   *pool;
+-
+-    pool = ngx_http_lua_balancer_find_pool(lscf, item->hash, name, sockaddr,
+-                                           socklen, local);
+-
+-    if (pool == NULL) {
+-        /* item is not attached yet, so a free pool is always left */
++    len = bp->addr_text->len + 1
++          + (pc->local ? pc->local->name.len : 0) + 1
++          + 1 /* tls flag */ + 1
++          + bp->host.len + 1
++          + ssl_name.len;
+ 
+-        ngx_http_lua_assert(!ngx_queue_empty(&lscf->balancer.free_pools));
++    p = ngx_pnalloc(r->pool, len);
++    if (p == NULL) {
++        return NGX_ERROR;
++    }
+ 
+-        q = ngx_queue_head(&lscf->balancer.free_pools);
+-        ngx_queue_remove(q);
++    bp->cpool_name.data = p;
+ 
+-        pool = ngx_queue_data(q, ngx_http_lua_balancer_ka_pool_t, hnode);
+-        pool->hash = item->hash;
+-        pool->count = 0;
+-        ngx_queue_init(&pool->items);
++    p = ngx_copy(p, bp->addr_text->data, bp->addr_text->len);
++    *p++ = '|';
+ 
+-        head = &lscf->balancer.buckets[item->hash % lscf->balancer.bucket_cnt];
+-        ngx_queue_insert_head(head, &pool->hnode);
++    if (pc->local) {
++        p = ngx_copy(p, pc->local->name.data, pc->local->name.len);
+     }
+ 
+-    ngx_queue_insert_head(&pool->items, &item->pnode);
+-    pool->count++;
+-    item->pool = pool;
+-}
++    *p++ = '|';
++    *p++ = tls ? '1' : '0';
++    *p++ = '|';
+ 
++    p = ngx_copy(p, bp->host.data, bp->host.len);
++    *p++ = '|';
+ 
+-static void
+-ngx_http_lua_balancer_detach_item(ngx_http_lua_balancer_ka_item_t *item)
+-{
+-    ngx_http_lua_balancer_ka_pool_t   *pool;
++    p = ngx_copy(p, ssl_name.data, ssl_name.len);
+ 
+-    pool = item->pool;
++    bp->cpool_name.len = p - bp->cpool_name.data;
+ 
+-    ngx_queue_remove(&item->pnode);
+-    item->pool = NULL;
+-
+-    if (--pool->count == 0) {
+-        ngx_queue_remove(&pool->hnode);
+-        ngx_queue_insert_head(&item->lscf->balancer.free_pools,
+-                              &pool->hnode);
+-    }
++    return NGX_OK;
+ }
+ 
+ /* vi:set ft=c ts=4 sw=4 et fdm=marker: */
+diff --git src/ngx_http_lua_common.h src/ngx_http_lua_common.h
+index 03940ec..968248b 100644
+--- src/ngx_http_lua_common.h
++++ src/ngx_http_lua_common.h
+@@ -391,6 +391,7 @@ struct ngx_http_lua_srv_conf_s {
+         ngx_uint_t                           bucket_cnt;
+         ngx_http_upstream_init_pt            original_init_upstream;
+         ngx_http_upstream_init_peer_pt       original_init_peer;
++        uintptr_t                            data;
+ 
+         ngx_http_lua_srv_conf_handler_pt     handler;
+         ngx_str_t                            src;
+diff --git src/ngx_http_lua_module.c src/ngx_http_lua_module.c
+index 56ca2ec..72656a7 100644
+--- src/ngx_http_lua_module.c
++++ src/ngx_http_lua_module.c
+@@ -1317,6 +1317,7 @@ ngx_http_lua_create_srv_conf(ngx_conf_t *cf)
+      *
+      *      lscf->balancer.original_init_upstream = NULL;
+      *      lscf->balancer.original_init_peer = NULL;
++     *      lscf->balancer.data = NULL;
+      *      lscf->balancer.handler = NULL;
+      *      lscf->balancer.src = { 0, NULL };
+      *      lscf->balancer.chunkname = NULL;
