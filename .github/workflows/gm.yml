@@ -42,7 +42,8 @@ jobs:
           make -j2
           sudo make install_sw
           # build binary
-          ./config enable-ntls no-shared no-tests
+          make clean
+          ./config enable-ntls no-shared no-module no-tests
           make -j2
           mv apps/openssl ..
           popd
