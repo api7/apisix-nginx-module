@@ -17,6 +17,7 @@ import threading
 import time
 
 HOLD = 1.0
+APPLICATION_DATA = 23
 port, pid = int(sys.argv[1]), int(sys.argv[2])
 openssl = os.environ.get("OPENSSL_BIN", "openssl")
 work = tempfile.mkdtemp()
@@ -60,37 +61,40 @@ def proxy(listener):
 def relay(listener):
     client, _ = listener.accept()
     server = socket.create_connection(("127.0.0.1", port))
-    server_spoke = threading.Event()
 
     def server_to_client():
         while True:
             data = server.recv(65536)
             if not data:
                 break
-            server_spoke.set()
             client.sendall(data)
         client.shutdown(socket.SHUT_WR)
 
     threading.Thread(target=server_to_client, daemon=True).start()
 
-    buf, early, flight2 = b"", [], []
-    hello_sent = False
-    while len(flight2) < 2:
+    buf = b""
+
+    def read_records():
+        nonlocal buf
         data = client.recv(65536)
         if not data:
             raise RuntimeError("client closed before its Finished")
         records, buf = split_records(buf + data)
-        for r in records:
-            if not hello_sent:
-                server.sendall(r)
-                hello_sent = True
-            elif not server_spoke.is_set():
-                early.append(r)
-            else:
-                flight2.append(r)
+        return records
+
+    # hold the ClientHello until the early data is here, so everything after
+    # it is a reply to the server
+    flight1 = []
+    while not any(r[0] == APPLICATION_DATA for r in flight1):
+        flight1 += read_records()
+    server.sendall(flight1[0])
+
+    flight2 = []
+    while len(flight2) < 2:
+        flight2 += read_records()
 
     # the request and EndOfEarlyData arrive together, the Finished does not
-    server.sendall(b"".join(early + flight2[:-1]))
+    server.sendall(b"".join(flight1[1:] + flight2[:-1]))
     time.sleep(0.2)
     before = cpu_seconds()
     time.sleep(HOLD)
