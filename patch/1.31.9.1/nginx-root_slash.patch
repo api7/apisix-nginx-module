@@ -1,0 +1,49 @@
+# nginx 1.31.11 broke "root /", "*_temp_path /" and "*_cache_path /": the path
+# became relative to the prefix. Both commits are from nginx master, drop this
+# patch once they are released:
+# c7647240 Fixed null-termination of $document_root
+# 52f869bc Backed out 69b110d53
+
+diff --git src/http/ngx_http_variables.c src/http/ngx_http_variables.c
+--- src/http/ngx_http_variables.c
++++ src/http/ngx_http_variables.c
+@@ -1678,13 +1678,15 @@ ngx_http_variable_document_root(ngx_http_request_t *r,
+         v->data = clcf->root.data;
+ 
+     } else {
+-        if (ngx_http_script_run(r, &path, clcf->root_lengths->elts, 0,
++        if (ngx_http_script_run(r, &path, clcf->root_lengths->elts, 1,
+                                 clcf->root_values->elts)
+             == NULL)
+         {
+             return NGX_ERROR;
+         }
+ 
++        path.data[--path.len] = '\0';
++
+         if (ngx_get_full_name(r->pool, (ngx_str_t *) &ngx_cycle->prefix, &path)
+             != NGX_OK)
+         {
+diff --git src/core/ngx_file.c src/core/ngx_file.c
+--- src/core/ngx_file.c
++++ src/core/ngx_file.c
+@@ -62,10 +62,6 @@ ngx_test_full_name(ngx_str_t *name)
+ #if (NGX_WIN32)
+     u_char  c0, c1;
+ 
+-    if (name->len == 0) {
+-        return NGX_DECLINED;
+-    }
+-
+     c0 = name->data[0];
+ 
+     if (name->len < 2) {
+@@ -100,7 +96,7 @@ ngx_test_full_name(ngx_str_t *name)
+ 
+ #else
+ 
+-    if (name->len > 0 && name->data[0] == '/') {
++    if (name->data[0] == '/') {
+         return NGX_OK;
+     }
+ 
