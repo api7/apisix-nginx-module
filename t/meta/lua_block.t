@@ -40,6 +40,7 @@ __DATA__
     lua {}
 --- must_die
 --- error_log
+[emerg]
 "lua" directive is duplicate
 
 
@@ -49,6 +50,7 @@ __DATA__
     lua {}
 --- must_die
 --- error_log
+[emerg]
 "lua" directive is not allowed here
 
 

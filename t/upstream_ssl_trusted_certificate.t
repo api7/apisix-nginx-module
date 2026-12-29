@@ -8,7 +8,8 @@ add_block_preprocessor(sub {
     if (!$block->http_config) {
         my $http_config = <<'_EOC_';
     server {
-        listen unix:$TEST_NGINX_HTML_DIR/good.sock ssl http2;
+        listen unix:$TEST_NGINX_HTML_DIR/good.sock ssl$TEST_NGINX_LISTEN_HTTP2;
+        $TEST_NGINX_HTTP2_ON
         server_name admin.apisix.dev;
         ssl_certificate ../../certs/crl_server.crt;
         ssl_certificate_key ../../certs/crl_server.key;
@@ -21,7 +22,8 @@ add_block_preprocessor(sub {
     }
 
     server {
-        listen unix:$TEST_NGINX_HTML_DIR/revoked.sock ssl http2;
+        listen unix:$TEST_NGINX_HTML_DIR/revoked.sock ssl$TEST_NGINX_LISTEN_HTTP2;
+        $TEST_NGINX_HTTP2_ON
         server_name admin.apisix.dev;
         ssl_certificate ../../certs/crl_revoked.crt;
         ssl_certificate_key ../../certs/crl_revoked.key;
@@ -34,7 +36,8 @@ add_block_preprocessor(sub {
     }
 
     server {
-        listen unix:$TEST_NGINX_HTML_DIR/untrusted.sock ssl http2;
+        listen unix:$TEST_NGINX_HTML_DIR/untrusted.sock ssl$TEST_NGINX_LISTEN_HTTP2;
+        $TEST_NGINX_HTTP2_ON
         server_name admin.apisix.dev;
         ssl_certificate ../../certs/mtls_server.crt;
         ssl_certificate_key ../../certs/mtls_server.key;
@@ -65,7 +68,8 @@ _EOC_
 
 our $chain_http_config = <<'_EOC_';
     server {
-        listen unix:$TEST_NGINX_HTML_DIR/chain.sock ssl http2;
+        listen unix:$TEST_NGINX_HTML_DIR/chain.sock ssl$TEST_NGINX_LISTEN_HTTP2;
+        $TEST_NGINX_HTTP2_ON
         server_name admin.apisix.dev;
         # leaf, intermediate 2 and intermediate 1
         ssl_certificate ../../certs/chain_server.crt;
@@ -281,6 +285,7 @@ upstream SSL certificate verify error: (23:certificate revoked) while SSL handsh
     }
 --- must_die
 --- error_log
+[emerg]
 no proxy_ssl_trusted_certificate for proxy_ssl_verify
 
 

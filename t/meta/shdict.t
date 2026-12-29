@@ -100,6 +100,7 @@ from http{}: set from stream{}
 --- ignore_response_body
 --- must_die
 --- error_log
+[emerg]
 the shared memory zone "dict" is already declared
 
 
@@ -114,6 +115,7 @@ the shared memory zone "dict" is already declared
 --- ignore_response_body
 --- must_die
 --- error_log
+[emerg]
 the shared memory zone "dict" is already declared
 
 

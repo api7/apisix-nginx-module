@@ -1047,6 +1047,7 @@ lua balancer: keepalive free pool \S+, name: \S+$/
         echo_subrequest GET '/proxy/sleep';
     }
 --- response_body_like: 504 Gateway Time-out
+--- wait: 0.4
 --- no_error_log
 --- error_log
 upstream timed out

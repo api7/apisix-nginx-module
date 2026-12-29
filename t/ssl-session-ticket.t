@@ -660,6 +660,7 @@ than as no ticket.
 --- response_body
 connected: false
 --- error_log
+[alert]
 apisix ssl ticket encrypt with key "33333333333333333333333333333333" failed for the test
 
 
@@ -687,6 +688,8 @@ apisix ssl ticket encrypt with key "33333333333333333333333333333333" failed for
 ticket under 52: true
 resumed: false
 --- error_log
+[alert]
+[crit]
 apisix ssl ticket decrypt with key "34343434343434343434343434343434" failed for the test
 
 
@@ -752,6 +755,7 @@ qr/#\d+: \*\d+ ssl ticket encrypt, key: "[0-9a-f]{32}" \(new session\)/
     }
 --- must_die
 --- error_log
+[emerg]
 "apisix_ssl_session_ticket_takeover" directive is not allowed here
 
 
@@ -924,12 +928,12 @@ contexts are listed, and do not verify for the generation of the process.
     init_by_lua_block {
         local ticket = require("resty.apisix.ssl_session_ticket")
         local ok, err = ticket.sync_connection()
-        ngx.log(ngx.WARN, "in init: ", ok, " ", err)
+        ngx.log(ngx.NOTICE, "in init: ", ok, " ", err)
 
         local ctx = assert(ticket.contexts())[1]
-        ngx.log(ngx.WARN, "context in init: registered=", ctx.registered)
+        ngx.log(ngx.NOTICE, "context in init: registered=", ctx.registered)
         ok, err = ticket.set_keys(1, {string.rep("k", 80)})
-        ngx.log(ngx.WARN, "set_keys in init: ", ok, " ", err)
+        ngx.log(ngx.NOTICE, "set_keys in init: ", ok, " ", err)
     }
 --- config
     location = /t {

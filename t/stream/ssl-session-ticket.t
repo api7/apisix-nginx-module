@@ -567,6 +567,7 @@ new: . TLSv1.3 1
 --- response_body
 connected: false
 --- error_log
+[alert]
 apisix ssl ticket encrypt with key "33333333333333333333333333333333" failed for the test
 
 
@@ -617,6 +618,7 @@ takes the ticket of A: false
     }
 --- must_die
 --- error_log
+[emerg]
 "apisix_ssl_session_ticket_takeover" directive is not allowed here
 
 
@@ -634,7 +636,7 @@ takes the ticket of A: false
     init_by_lua_block {
         local ticket = require("resty.apisix.ssl_session_ticket")
         local ctx = assert(ticket.contexts())[1]
-        ngx.log(ngx.WARN, "stream context in init: registered=",
+        ngx.log(ngx.NOTICE, "stream context in init: registered=",
                 ctx.registered)
     }
 --- config
