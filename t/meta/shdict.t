@@ -279,7 +279,7 @@ value: 1
             local dict = ngx.shared.dict
             ngx.say("supported: ", require("resty.core.shdict").has_atomic_ownership)
 
-            dict:set("lock", "owner", 10)
+            assert(dict:set("lock", "owner", 10))
 
             ngx.say("other: ", dict:compare_expire("lock", "OWNER", 100))
             ngx.say("prefix: ", dict:compare_expire("lock", "own", 100))
@@ -327,19 +327,19 @@ add: true
 
             ngx.say("missing: ", dict:compare_expire("none", "owner", 10))
 
-            dict:set("lock", "owner", 0.01)
+            assert(dict:set("lock", "owner", 0.01))
             ngx.sleep(0.05)
             ngx.say("expired: ", dict:compare_expire("lock", "owner", 10))
             ngx.say("value: ", dict:get("lock"))
 
-            dict:set("num", 1)
+            assert(dict:set("num", 1))
             ngx.say("number: ", dict:compare_expire("num", "1", 10))
 
-            dict:lpush("list", "owner")
+            assert(dict:lpush("list", "owner"))
             ngx.say("list: ", dict:compare_expire("list", "owner"))
             ngx.say("llen: ", dict:llen("list"))
 
-            dict:set("empty", "")
+            assert(dict:set("empty", ""))
             ngx.say("empty: ", dict:compare_expire("empty", ""))
         }
     }

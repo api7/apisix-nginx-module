@@ -1612,7 +1612,7 @@ multi: init multi upstream peer
         content_by_lua_block {
             local b = require "ngx.balancer"
 
-            local values = { 0/0, 1.5, 2^32, math.huge }
+            local values = { 0/0, 1.5, 2^31, 2^32, math.huge }
 
             for _, val in ipairs(values) do
                 local pok, perr = pcall(b.set_current_peer, "127.0.0.1", 80, {
@@ -1623,6 +1623,13 @@ multi: init multi upstream peer
                     ngx.say(perr)
                 end
             end
+
+            -- the maximum passes the check, no pool is created in this phase
+            local _, err = b.set_current_peer("127.0.0.1", 80, {
+                pool = "foo",
+                pool_size = 2147483647,
+            })
+            ngx.say("max: ", err)
         }
     }
 --- response_body
@@ -1630,6 +1637,8 @@ bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
 bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
 bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
 bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
+bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
+max: no upstream found
 --- grep_error_log_out
 
 
@@ -1713,7 +1722,7 @@ keepalive create pool, name: three, size: 5
         content_by_lua_block {
             local b = require "ngx.balancer"
 
-            local values = { 0/0, 1.5, 2^32, math.huge, -1, "5" }
+            local values = { 0/0, 1.5, 2^31, 2^32, math.huge, -1, "5" }
 
             for _, val in ipairs(values) do
                 local pok, perr = pcall(b.enable_keepalive, 60, 100, val)
@@ -1721,6 +1730,10 @@ keepalive create pool, name: three, size: 5
                     ngx.say(perr)
                 end
             end
+
+            -- the maximum passes the check, no pool is created in this phase
+            local _, err = b.enable_keepalive(60, 100, 2147483647)
+            ngx.say("max: ", err)
         }
     }
 --- response_body
@@ -1728,6 +1741,8 @@ bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
 bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
 bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
 bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
+bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
 bad argument #3 to 'enable_keepalive' (expected >= 0)
 bad argument #3 to 'enable_keepalive' (number expected, got string)
+max: no upstream found
 --- grep_error_log_out
