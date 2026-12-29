@@ -409,7 +409,7 @@ diff --git src/ngx_stream_lua_socket_tcp.c src/ngx_stream_lua_socket_tcp.c
  
      if (rc == NGX_AGAIN) {
          if (c->write->timer_set) {
-@@ -2108,27 +2115,30 @@
+@@ -2108,27 +2115,41 @@
              r->write_event_handler = ngx_stream_lua_core_run_phases;
          }
  
@@ -421,12 +421,23 @@ diff --git src/ngx_stream_lua_socket_tcp.c src/ngx_stream_lua_socket_tcp.c
      ngx_stream_lua_ssl_handshake_handler(c);
 -    return lua_gettop(L) - top;
 +
-+    if (rc == NGX_ERROR) {
++    if (rc == NGX_ERROR || u->error_ret != NULL) {
 +        *errmsg = u->error_ret;
 +        return NGX_ERROR;
 +    }
 +
 +    return NGX_OK;
++}
++
++
++static int
++ngx_stream_lua_tls_handshake_error_retval_handler(ngx_stream_lua_request_t *r,
++    ngx_stream_lua_socket_tcp_upstream_t *u, lua_State *L)
++{
++    /* the error is kept in u->error_ret, nothing is pushed to Lua */
++    (void) ngx_stream_lua_socket_conn_error_retval_handler(r, u, L);
++
++    return 0;
  }
  
  
@@ -448,7 +459,7 @@ diff --git src/ngx_stream_lua_socket_tcp.c src/ngx_stream_lua_socket_tcp.c
  
      u = c->data;
      r = u->request;
-@@ -2143,11 +2154,9 @@
+@@ -2143,11 +2165,9 @@
  
      waiting = u->conn_waiting;
  
@@ -461,7 +472,7 @@ diff --git src/ngx_stream_lua_socket_tcp.c src/ngx_stream_lua_socket_tcp.c
          goto failed;
      }
  
-@@ -2156,37 +2166,35 @@
+@@ -2156,37 +2177,35 @@
      }
  
      if (c->ssl->handshaked) {
@@ -509,7 +520,7 @@ diff --git src/ngx_stream_lua_socket_tcp.c src/ngx_stream_lua_socket_tcp.c
                                    "certificate does not match host \"%V\"",
                                    &u->ssl_name);
                  }
-@@ -2201,198 +2209,76 @@
+@@ -2201,198 +2220,76 @@
              ngx_stream_lua_socket_handle_conn_success(r, u);
  
          } else {
@@ -530,7 +541,7 @@ diff --git src/ngx_stream_lua_socket_tcp.c src/ngx_stream_lua_socket_tcp.c
      if (waiting) {
          u->write_prepare_retvals =
 -                                ngx_stream_lua_socket_conn_error_retval_handler;
-+            ngx_stream_lua_socket_conn_error_retval_handler;
++            ngx_stream_lua_tls_handshake_error_retval_handler;
          ngx_stream_lua_socket_handle_conn_error(r, u,
                                                  NGX_STREAM_LUA_SOCKET_FT_SSL);
  
@@ -539,7 +550,7 @@ diff --git src/ngx_stream_lua_socket_tcp.c src/ngx_stream_lua_socket_tcp.c
 -        (void) ngx_stream_lua_socket_conn_error_retval_handler(r, u, L);
 +        u->ft_type |= NGX_STREAM_LUA_SOCKET_FT_SSL;
 +
-+        (void) ngx_stream_lua_socket_conn_error_retval_handler(r, u, NULL);
++        (void) ngx_stream_lua_tls_handshake_error_retval_handler(r, u, NULL);
      }
  }
  
