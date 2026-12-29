@@ -11,12 +11,15 @@ jobs:
     runs-on: "ubuntu-latest"
 
     steps:
+      - name: Set the default git branch
+        run: git config --global init.defaultBranch main
+
       - name: Check out code
-        uses: actions/checkout@v2
+        uses: actions/checkout@v5
 
       - name: Get dependencies
         run: |
-          sudo apt install -y luarocks
+          sudo apt-get install -y luarocks
           sudo luarocks install luacheck > build.log 2>&1 || (cat build.log && exit 1)
 
       - name: Script

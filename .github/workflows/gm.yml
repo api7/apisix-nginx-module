@@ -11,18 +11,23 @@ jobs:
     runs-on: "ubuntu-24.04"
     env:
       OPENRESTY_PREFIX: "/usr/local/openresty"
+      # the build script runs cpanm as a normal user
+      PERL_CPANM_OPT: "--sudo"
 
     steps:
+      - name: Set the default git branch
+        run: git config --global init.defaultBranch main
+
       - name: Check out code
-        uses: actions/checkout@v2
+        uses: actions/checkout@v5
 
       - name: Set up build environment
         run: |
-          sudo apt update
-          sudo apt install -y git wget build-essential
+          sudo apt-get update
+          sudo apt-get install -y git wget build-essential
 
       - name: Get dependencies
-        run: sudo apt install -y cpanminus build-essential libncurses5-dev libreadline-dev libssl-dev perl
+        run: sudo apt-get install -y cpanminus build-essential libncurses5-dev libreadline-dev libssl-dev perl
 
       - name: Before install
         run: |
@@ -37,7 +42,7 @@ jobs:
           make -j2
           sudo make install_sw
           # build binary
-          ./config enable-ntls -static
+          ./config enable-ntls no-shared no-tests
           make -j2
           mv apps/openssl ..
           popd
