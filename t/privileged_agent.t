@@ -95,11 +95,12 @@ server {
     }
 --- must_die
 --- error_log
+[emerg]
 127.0.0.1:9091 is already occupied by worker process
 
 
 
-=== TEST 2a: address conflict detection (privileged agent listener declared first)
+=== TEST 3: address conflict detection (privileged agent listener declared first)
 --- http_config
 init_by_lua_block {
     local process = require("ngx.process")
@@ -129,11 +130,12 @@ server {
     }
 --- must_die
 --- error_log
+[emerg]
 127.0.0.1:9091 is already occupied by privileged agent
 
 
 
-=== TEST 3: same port, different IP
+=== TEST 4: same port, different IP
 --- http_config
 init_by_lua_block {
     local process = require("ngx.process")

@@ -14,6 +14,18 @@ $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 $ENV{TEST_NGINX_CERT_DIR} = cwd() . "/t/certs";
 $ENV{TEST_NGINX_SERVER_SSL_PORT} = 23456;
 
+# "http2 on" needs nginx 1.25.1, which deprecates "listen ... http2"
+{
+    my $nginx_binary = $ENV{TEST_NGINX_BINARY} || 'nginx';
+    my $version = `$nginx_binary -v 2>&1` // '';
+    my ($minor, $patch) = $version =~ m{/1\.(\d+)\.(\d+)};
+    my $http2_on = defined $minor
+                   && ($minor > 25 || $minor == 25 && $patch >= 1);
+
+    $ENV{TEST_NGINX_LISTEN_HTTP2} = $http2_on ? '' : ' http2';
+    $ENV{TEST_NGINX_HTTP2_ON} = $http2_on ? 'http2 on;' : '';
+}
+
 
 add_block_preprocessor(sub {
     my ($block) = @_;

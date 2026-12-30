@@ -72,7 +72,7 @@ single worker_id=0 slot=0 count=1 pid=true generation=1
 --- http_config
     init_by_lua_block {
         local process = require("resty.apisix.process")
-        ngx.log(ngx.WARN, "generation in init: ", process.get_generation())
+        ngx.log(ngx.NOTICE, "generation in init: ", process.get_generation())
     }
 --- config
     location /t {

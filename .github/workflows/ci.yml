@@ -22,12 +22,12 @@ jobs:
             # changed in OpenResty 1.29.2.4 (stream-lua 0.0.19); they still run on
             # api7ee-runtime (OR 1.21, stream-lua 0.0.16) for functional coverage.
             exclude_tests: "t/stream/xrpc/downstream.t t/stream/xrpc/upstream.t"
-          - name: apisix-runtime-or-1.31.8.1
+          - name: apisix-runtime-or-1.31.9.1
             script_url: "https://raw.githubusercontent.com/api7/apisix-build-tools/master/build-apisix-runtime.sh"
             script_name: "build-apisix-runtime.sh"
-            build_env: "OPENRESTY_VERSION=1.31.8.1 OPENSSL_VERSION=3.5.9"
-            # build-tools master still pins a multi_upstream release without nginx 1.31.8 support
-            multi_upstream_ver: "1.4.1"
+            build_env: "OPENRESTY_VERSION=1.31.9.1 OPENSSL_VERSION=3.5.9"
+            # build-tools master still pins a multi_upstream release without nginx 1.31.9 support
+            multi_upstream_ver: "1.4.2"
             exclude_tests: "t/stream/xrpc/downstream.t t/stream/xrpc/upstream.t"
           - name: api7ee-runtime
             script_url: "https://raw.githubusercontent.com/api7/apisix-build-tools/release/api7ee-runtime/build-api7ee-runtime.sh"
@@ -40,19 +40,24 @@ jobs:
 
     env:
       OPENRESTY_PREFIX: "/usr/local/openresty"
+      # the build script runs cpanm as a normal user
+      PERL_CPANM_OPT: "--sudo"
 
     steps:
+      - name: Set the default git branch
+        run: git config --global init.defaultBranch main
+
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up build environment
         run: |
-          sudo apt update
-          sudo apt install -y git wget build-essential
+          sudo apt-get update
+          sudo apt-get install -y git wget build-essential
 
       - name: Get dependencies
         run: |
-          sudo apt install -y cpanminus build-essential libncurses5-dev libreadline-dev libssl-dev perl luarocks libpcre3 libpcre3-dev zlib1g-dev
+          sudo apt-get install -y cpanminus build-essential libncurses5-dev libreadline-dev libssl-dev perl luarocks libpcre3 libpcre3-dev zlib1g-dev
           sudo luarocks install lua-resty-http > build.log 2>&1 || (cat build.log && exit 1)
           sudo luarocks install lua-resty-openssl > build.log 2>&1 || (cat build.log && exit 1)
           cd t/assets/grpc && ./setup.sh > build.log 2>&1 || (cat build.log && exit 1) && cd ../../..

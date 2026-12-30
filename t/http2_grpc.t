@@ -1,8 +1,7 @@
 use t::APISIX_NGINX 'no_plan';
 
-# grpc_pass is an HTTP/2 client on every supported runtime, and the backend
-# uses "listen ... http2", which, unlike "http2 on", works before nginx 1.25.1.
-# So these tests also exercise the HTTP/2 flow control code on OpenResty 1.21.4.
+# grpc_pass is an HTTP/2 client on every supported runtime, so these tests also
+# exercise the HTTP/2 flow control code on OpenResty 1.21.4.
 add_block_preprocessor(sub {
     my ($block) = @_;
 
@@ -18,7 +17,8 @@ add_block_preprocessor(sub {
     }
 
     server {
-        listen unix:$ENV{TEST_NGINX_HTML_DIR}/h2.sock http2;
+        listen unix:$ENV{TEST_NGINX_HTML_DIR}/h2.sock$ENV{TEST_NGINX_LISTEN_HTTP2};
+        $ENV{TEST_NGINX_HTTP2_ON}
         client_max_body_size 2m;
 
         location /up {

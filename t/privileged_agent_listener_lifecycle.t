@@ -36,6 +36,7 @@ server {
     }
 --- must_die
 --- error_log
+[emerg]
 bind() to 127.0.0.1:19091 failed
 
 

@@ -7,9 +7,9 @@ BEGIN {
 
     my $nginx_binary = $ENV{'TEST_NGINX_BINARY'} || 'nginx';
     my $version = eval { `$nginx_binary -V 2>&1` } // '';
-    if ($version !~ m{openresty/1\.31\.9\.}) {
+    if ($version !~ m{openresty/1\.31\.(?:9|11)\.}) {
         # the takeover patch only exists for this bundle
-        $SkipReason = "the session ticket takeover needs OpenResty 1.31.8.1 with nginx 1.31.9";
+        $SkipReason = "the session ticket takeover needs nginx 1.31.9 or 1.31.11 from the 1.31.8.1 or 1.31.9.1 patches";
 
     } elsif ($version !~ /--with-debug/) {
         $SkipReason = "requires a build --with-debug";

@@ -97,6 +97,13 @@ elif [[ "$root" == *openresty-1.31.8.1 ]]; then
       apply_patch "$patch_dir" "$root" "lua-resty-core" "0.1.35rc2"
       apply_patch "$patch_dir" "$root" "ngx_lua" "0.10.32rc7"
       apply_patch "$patch_dir" "$root" "ngx_stream_lua" "0.0.20rc3"
+elif [[ "$root" == *openresty-1.31.9.1 ]]; then
+      patch_dir="$PWD/1.31.9.1"
+      apply_patch "$patch_dir" "$root" "nginx" "1.31.9"
+      apply_patch "$patch_dir" "$root" "lua-resty-core" "0.1.35rc3"
+      apply_patch "$patch_dir" "$root" "ngx_lua" "0.10.32rc8"
+      apply_patch "$patch_dir" "$root" "ngx_stream_lua" "0.0.20rc4"
+      apply_patch "$patch_dir" "$root" "LuaJIT-2.1" "20261117"
 else
     err "can't detect OpenResty version"
     exit 1

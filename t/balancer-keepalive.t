@@ -1047,6 +1047,7 @@ lua balancer: keepalive free pool \S+, name: \S+$/
         echo_subrequest GET '/proxy/sleep';
     }
 --- response_body_like: 504 Gateway Time-out
+--- wait: 0.4
 --- no_error_log
 --- error_log
 upstream timed out
@@ -1611,7 +1612,7 @@ multi: init multi upstream peer
         content_by_lua_block {
             local b = require "ngx.balancer"
 
-            local values = { 0/0, 1.5, 2^32, math.huge }
+            local values = { 0/0, 1.5, 2^31, 2^32, math.huge }
 
             for _, val in ipairs(values) do
                 local pok, perr = pcall(b.set_current_peer, "127.0.0.1", 80, {
@@ -1622,6 +1623,13 @@ multi: init multi upstream peer
                     ngx.say(perr)
                 end
             end
+
+            -- the maximum passes the check, no pool is created in this phase
+            local _, err = b.set_current_peer("127.0.0.1", 80, {
+                pool = "foo",
+                pool_size = 2147483647,
+            })
+            ngx.say("max: ", err)
         }
     }
 --- response_body
@@ -1629,6 +1637,8 @@ bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
 bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
 bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
 bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
+bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
+max: no upstream found
 --- grep_error_log_out
 
 
@@ -1665,3 +1675,74 @@ bad option 'pool_size' to 'set_current_peer' (integer up to 2147483647 expected)
 --- grep_error_log eval: qr/set_current_peer: bad pool size/
 --- grep_error_log_out
 set_current_peer: bad pool size
+
+
+
+=== TEST 40: enable_keepalive: 'pool_size' overrides the size given to set_current_peer
+--- skip_nginx
+3: < 1.31.10
+--- http_upstream
+    upstream test_upstream {
+        server 0.0.0.1;
+
+        balancer_by_lua_block {
+            local b = require "ngx.balancer"
+
+            assert(b.set_current_peer("127.0.0.1", $TEST_NGINX_SERVER_SSL_PORT, {
+                pool = ngx.var.arg_sni,
+                pool_size = 5,
+            }))
+
+            assert(b.enable_keepalive(nil, nil, tonumber(ngx.var.arg_size)))
+        }
+    }
+--- config
+    location = /t {
+        echo_subrequest GET '/proxy/echo_sni' -q 'sni=one&size=2';
+        echo_subrequest GET '/proxy/echo_sni' -q 'sni=two&size=0';
+        echo_subrequest GET '/proxy/echo_sni' -q 'sni=three';
+    }
+--- response_body
+SNI=one
+SNI=two
+SNI=three
+--- grep_error_log eval: qr/keepalive create pool, name: \w+, size: \d+/
+--- grep_error_log_out
+keepalive create pool, name: one, size: 2
+keepalive create pool, name: two, size: 5
+keepalive create pool, name: three, size: 5
+
+
+
+=== TEST 41: enable_keepalive: 'pool_size' that is not a usable integer
+--- skip_nginx
+3: < 1.31.10
+--- config
+    location = /t {
+        content_by_lua_block {
+            local b = require "ngx.balancer"
+
+            local values = { 0/0, 1.5, 2^31, 2^32, math.huge, -1, "5" }
+
+            for _, val in ipairs(values) do
+                local pok, perr = pcall(b.enable_keepalive, 60, 100, val)
+                if not pok then
+                    ngx.say(perr)
+                end
+            end
+
+            -- the maximum passes the check, no pool is created in this phase
+            local _, err = b.enable_keepalive(60, 100, 2147483647)
+            ngx.say("max: ", err)
+        }
+    }
+--- response_body
+bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
+bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
+bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
+bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
+bad argument #3 to 'enable_keepalive' (integer up to 2147483647 expected)
+bad argument #3 to 'enable_keepalive' (expected >= 0)
+bad argument #3 to 'enable_keepalive' (number expected, got string)
+max: no upstream found
+--- grep_error_log_out

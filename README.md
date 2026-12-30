@@ -53,9 +53,10 @@ server {
   listening address, tickets follow the context the handshake starts with,
   the one of the default server of that address, as for native nginx.
 - The takeover needs the `nginx-ssl_session_ticket_takeover` patch, which only
-  exists for OpenResty 1.31.8.1 with its nginx core upgraded to 1.31.9, the
-  release it is verified against: the module refuses to compile with the patch
-  on any other nginx.
+  exists for OpenResty 1.31.8.1 with its nginx core upgraded to 1.31.9 and
+  OpenResty 1.31.9.1 with its nginx core upgraded to 1.31.11, the releases it is
+  verified against: the module refuses to compile with the patch on any other
+  nginx.
   Other builds accept the directive with a warning and take nothing over, and
   the Lua API reports `not_supported`.
 

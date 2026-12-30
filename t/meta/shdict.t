@@ -100,6 +100,7 @@ from http{}: set from stream{}
 --- ignore_response_body
 --- must_die
 --- error_log
+[emerg]
 the shared memory zone "dict" is already declared
 
 
@@ -114,6 +115,7 @@ the shared memory zone "dict" is already declared
 --- ignore_response_body
 --- must_die
 --- error_log
+[emerg]
 the shared memory zone "dict" is already declared
 
 
@@ -263,3 +265,128 @@ value: 1
 --- response_body
 rc: 0
 value: 1
+
+
+
+=== TEST 12: compare_expire renews, clears and deletes only for the owner
+--- skip_nginx
+4: < 1.31.10
+--- http_config
+    lua_shared_dict dict 1m;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local dict = ngx.shared.dict
+            ngx.say("supported: ", require("resty.core.shdict").has_atomic_ownership)
+
+            assert(dict:set("lock", "owner", 10))
+
+            ngx.say("other: ", dict:compare_expire("lock", "OWNER", 100))
+            ngx.say("prefix: ", dict:compare_expire("lock", "own", 100))
+            ngx.say("ttl kept: ", dict:ttl("lock") <= 10)
+
+            ngx.say("renew: ", dict:compare_expire("lock", "owner", 100))
+            ngx.say("ttl renewed: ", dict:ttl("lock") > 10)
+
+            ngx.say("clear: ", dict:compare_expire("lock", "owner", 0))
+            ngx.say("ttl: ", dict:ttl("lock"))
+
+            ngx.say("delete by other: ", dict:compare_expire("lock", "other"))
+            ngx.say("value: ", dict:get("lock"))
+            ngx.say("delete: ", dict:compare_expire("lock", "owner"))
+            ngx.say("value: ", dict:get_stale("lock"))
+            ngx.say("add: ", (dict:add("lock", "next")))
+        }
+    }
+--- response_body
+supported: true
+other: nillock ownership lost
+prefix: nillock ownership lost
+ttl kept: true
+renew: true
+ttl renewed: true
+clear: true
+ttl: 0
+delete by other: nillock ownership lost
+value: owner
+delete: true
+value: nil
+add: true
+
+
+
+=== TEST 13: compare_expire declines missing, expired and non-string entries
+--- skip_nginx
+4: < 1.31.10
+--- http_config
+    lua_shared_dict dict 1m;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local dict = ngx.shared.dict
+
+            ngx.say("missing: ", dict:compare_expire("none", "owner", 10))
+
+            assert(dict:set("lock", "owner", 0.01))
+            ngx.sleep(0.05)
+            ngx.say("expired: ", dict:compare_expire("lock", "owner", 10))
+            ngx.say("value: ", dict:get("lock"))
+
+            assert(dict:set("num", 1))
+            ngx.say("number: ", dict:compare_expire("num", "1", 10))
+
+            assert(dict:lpush("list", "owner"))
+            ngx.say("list: ", dict:compare_expire("list", "owner"))
+            ngx.say("llen: ", dict:llen("list"))
+
+            assert(dict:set("empty", ""))
+            ngx.say("empty: ", dict:compare_expire("empty", ""))
+        }
+    }
+--- response_body
+missing: nillock ownership lost
+expired: nillock ownership lost
+value: nil
+number: nillock ownership lost
+list: nillock ownership lost
+llen: 1
+empty: true
+
+
+
+=== TEST 14: compare_expire FFI rejects bad arguments
+--- http_config
+    lua_shared_dict dict 1m;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            require "resty.core.shdict"
+            local C = ffi.C
+            ffi.cdef[[
+            int ngx_meta_lua_ffi_shdict_compare_expire(void *zone,
+                const unsigned char *key, size_t key_len,
+                const unsigned char *value, size_t value_len, long exptime);
+            ]]
+
+            local zone = C.ngx_meta_lua_ffi_shdict_udata_to_zone(ngx.shared.dict[1])
+            local long_key = string.rep("a", 65536)
+            local f = C.ngx_meta_lua_ffi_shdict_compare_expire
+
+            ngx.say("zone: ", f(nil, "k", 1, "v", 1, 0))
+            ngx.say("key: ", f(zone, nil, 1, "v", 1, 0))
+            ngx.say("empty key: ", f(zone, "", 0, "v", 1, 0))
+            ngx.say("long key: ", f(zone, long_key, #long_key, "v", 1, 0))
+            ngx.say("value: ", f(zone, "k", 1, nil, 0, 0))
+            ngx.say("exptime: ", f(zone, "k", 1, "v", 1, -2))
+            ngx.say("missing: ", f(zone, "k", 1, "v", 1, 0))
+        }
+    }
+--- response_body
+zone: -1
+key: -1
+empty key: -1
+long key: -1
+value: -1
+exptime: -1
+missing: -5

@@ -1,0 +1,54 @@
+# x64 with LUAJIT_NUMMODE=2: an int is stored with its type tag ORed into the
+# whole 64 bit register, but the upper half of a register holding an int is
+# undefined. An FFI function that returns NGX_AGAIN as ngx_int_t sets it to all
+# ones, so Lua reads nil. Store the two halves on their own again.
+# The bug is from LuaJIT b310887b78 (first in v2.1-20261107).
+
+diff --git src/lj_asm_x86.h src/lj_asm_x86.h
+--- src/lj_asm_x86.h
++++ src/lj_asm_x86.h
+@@ -1119,10 +1119,16 @@ static void asm_tvptr(ASMState *as, Reg dest, IRRef ref, MSize mode)
+       } else {
+ 	RegSet allow = rset_exclude(RSET_GPR, dest);
+ 	Reg src = ra_alloc1(as, ref, allow);
+-	Reg tmp = ra_scratch(as, rset_exclude(allow, src));
+-	emit_movtomro(as, tmp|REX_64, dest, 0);
+-	emit_rr(as, XO_OR, tmp|REX_64, src|REX_64);
+-	emit_loadu64(as, tmp, (uint64_t)irt_toitype(ir->t) << 47);
++	if (LJ_DUALNUM && irt_isinteger(ir->t)) {
++	  /* The upper half of src is undefined. */
++	  emit_movmroi(as, dest, 4, LJ_TISNUM << 15);
++	  emit_movtomro(as, src, dest, 0);
++	} else {
++	  Reg tmp = ra_scratch(as, rset_exclude(allow, src));
++	  emit_movtomro(as, tmp|REX_64, dest, 0);
++	  emit_rr(as, XO_OR, tmp|REX_64, src|REX_64);
++	  emit_loadu64(as, tmp, (uint64_t)irt_toitype(ir->t) << 47);
++	}
+       }
+ #else
+       if (!irref_isk(ref)) {
+@@ -2767,13 +2773,16 @@ static void asm_stack_restore(ASMState *as, SnapShot *snap)
+ 	RegSet allow = rset_exclude(RSET_GPR, RID_BASE);
+ 	Reg src = ra_alloc1(as, ref, allow);
+ #if LJ_GC64
+-	Reg tmp = ra_scratch(as, rset_exclude(allow, src));
+-	uint64_t tag;
+-	emit_rmro(as, XO_MOVto, tmp|REX_64, RID_BASE, ofs);
+-	tag = (LJ_DUALNUM && !irt_is64(ir->t) && irt_isinteger(ir->t)) ?
+-	      LJ_TISNUM : irt_toitype(ir->t);
+-	emit_rr(as, XO_OR, tmp|REX_64, src|REX_64);
+-	emit_loadu64(as, tmp, tag << 47);
++	if (LJ_DUALNUM && irt_isinteger(ir->t)) {
++	  /* The upper half of src is undefined. */
++	  emit_movmroi(as, RID_BASE, ofs+4, LJ_TISNUM << 15);
++	  emit_movtomro(as, src, RID_BASE, ofs);
++	} else {
++	  Reg tmp = ra_scratch(as, rset_exclude(allow, src));
++	  emit_rmro(as, XO_MOVto, tmp|REX_64, RID_BASE, ofs);
++	  emit_rr(as, XO_OR, tmp|REX_64, src|REX_64);
++	  emit_loadu64(as, tmp, (uint64_t)irt_toitype(ir->t) << 47);
++	}
+ #else
+ 	emit_movtomro(as, REX_64IR(ir, src), RID_BASE, ofs);
+ #endif
