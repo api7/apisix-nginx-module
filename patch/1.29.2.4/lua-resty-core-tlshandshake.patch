@@ -32,7 +32,7 @@ new file mode 100644
 index 0000000..b6e009c
 --- /dev/null
 +++ lib/resty/core/socket/tcp.lua
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,322 @@
 +-- Copyright (C) by OpenResty Inc.
 +
 +
@@ -116,6 +116,9 @@ index 0000000..b6e009c
 +
 +
 +local SOCKET_CTX_INDEX = 1
++-- tcpsock:setclientcert() in resty.core.socket keeps the certificate here
++local SOCKET_CLIENT_CERT_INDEX = 6
++local SOCKET_CLIENT_PKEY_INDEX = 7
 +
 +
 +local errmsg = base.get_errmsg_ptr()
@@ -176,7 +179,10 @@ index 0000000..b6e009c
 +        server_name_str[0].len = 0
 +    end
 +
-+    local client_cert, client_pkey
++    -- a certificate in the options takes precedence over the one set with
++    -- tcpsock:setclientcert()
++    local client_cert = self[SOCKET_CLIENT_CERT_INDEX]
++    local client_pkey = self[SOCKET_CLIENT_PKEY_INDEX]
 +
 +    if options.client_cert_path or options.client_cert then
 +        if options.client_cert_path and options.client_cert then
